@@ -117,3 +117,7 @@ tool call and `<` is its result.
 > session_stop {"session": "s1"}
 < {"exit_code":0}
 ```
+
+## License
+
+[MIT](LICENSE)
