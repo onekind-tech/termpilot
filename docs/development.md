@@ -28,11 +28,14 @@ On Linux this binary needs a C library at least as new as the one on the machine
 static binary that runs on any distribution, install `musl-dev` and add
 `--target x86_64-unknown-linux-musl` or `--target aarch64-unknown-linux-musl`.
 
-## Release
+## CI and releases
 
-Push a tag such as `v0.1.0`. The `release` workflow tests and builds on macOS arm64, Linux x86-64 and
-Linux arm64, then publishes the binaries and `SHA256SUMS`, which `install.sh` downloads. Run the
-workflow by hand to do everything except publish.
+The `ci` workflow tests and builds on macOS arm64, Linux x86-64 and Linux arm64 for every push to
+`main` and every pull request.
+
+To release, set `VERSION` in `server/server.blood` and `version` in the `package.blood` files, push,
+then push a matching tag such as `v0.2.0`. The workflow stops if the tag and `termpilot --version`
+differ. Otherwise it publishes the binaries and `SHA256SUMS`, which `install.sh` downloads.
 
 ## How it works
 

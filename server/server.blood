@@ -2,6 +2,9 @@
 /// other calls are served, until `tick` finds it settled.
 namespace termpilot.server
 
+/// The release version, without the `v` of its tag.
+pub const VERSION: str = "0.2.0"
+
 priv struct PendingWait {
     priv call: mcp.CallId
     priv session: str
@@ -20,7 +23,7 @@ pub linear struct Server {
 pub fn Server.new() -> Server fails { mcp.Error } {
     let config = mcp.Session.Config {
         instructions: .Some(INSTRUCTIONS.clone()),
-        ..mcp.Session.Config.new("termpilot", "0.1.0")
+        ..mcp.Session.Config.new("termpilot", VERSION.clone())
     }
     let session = mcp.Session.new(move config, catalog()?)?
     Server { mcp: session, pool: termpilot.engine.Pool.new(), waits: [] }

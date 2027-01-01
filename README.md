@@ -1,43 +1,38 @@
 # termpilot
 
-Playwright for the terminal. termpilot runs any terminal program in a hidden terminal, so an AI agent,
-a test or a script can read the screen, press keys and wait for text. It is one binary that speaks MCP
-over stdio, written in [Blood](https://github.com/anomalyco/blood).
+[![ci](https://github.com/onekind-tech/termpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/onekind-tech/termpilot/actions/workflows/ci.yml)
 
-## Use cases
+**Playwright for the terminal.** termpilot lets an AI agent, a test or a script run any terminal
+program, read its screen, press keys and wait for text. It is a single binary that works with any MCP
+client, such as Claude Code.
 
-- **Let an agent check the terminal app it is building.** It starts the app, presses keys, reads the
-  screen and fixes what looks wrong, instead of guessing from the code.
-- **Test a TUI end to end.** Drive menus, forms and shortcuts from your test suite and check what is
-  on screen, on your machine or in CI.
-- **Get through interactive prompts.** Installers, setup wizards and `git rebase -i` need a real
-  terminal, which an agent's plain shell usually can't give them.
-- **Work in REPLs and debuggers.** Keep `python`, `psql` or `gdb` open across many steps without
-  losing state.
-- **Watch long-running programs.** Start a dev server or `top`, wait for a line to appear, and read
-  the screen whenever you need it.
-- **Check layouts at different sizes.** Resize the terminal and see whether the screen still fits.
+```text
+session_start {"command": "python3", "args": ["-q"]}            -> {"session": "s1"}
+wait_for      {"session": "s1", "text": ">>> "}                 -> {"found": true, "screen": {...}}
+send_keys     {"session": "s1", "keys": ["6 * 7", "Enter"]}     -> ok
+wait_for      {"session": "s1", "text": "42"}                   -> {"found": true, "screen": {...}}
+```
 
 ## Install
 
-On macOS 15+ (Apple Silicon) or any Linux (x86-64 or arm64):
+On macOS 15+ (Apple Silicon) or Linux (x86-64 or arm64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/onekind-tech/termpilot/main/install.sh | sh
 ```
 
-This checks the download against its checksum and puts one binary in `~/.local/bin`. Then add it to
-Claude Code:
+This puts one binary in `~/.local/bin`, after verifying its checksum. You can also
+[build from source](docs/development.md#build-from-source).
+
+## Quick start
+
+Add it to Claude Code:
 
 ```sh
 claude mcp add termpilot -- ~/.local/bin/termpilot mcp
 ```
 
-To build it yourself, see [building from source](docs/development.md#build-from-source).
-
-## Examples
-
-**Ask your agent.** In a new Claude Code session:
+Then, in a new session, ask for something like:
 
 > Use termpilot to open vim, write a haiku to /tmp/haiku.txt, save and quit. Show me each screen.
 
@@ -45,37 +40,24 @@ To build it yourself, see [building from source](docs/development.md#build-from-
 
 > Start my app with termpilot, press Down twice and Enter, and check that the details page opens.
 
-**What the agent calls:**
-
-```text
-session_start {"command": "python3", "args": ["-q"]}            -> {"session": "s1"}
-wait_for      {"session": "s1", "text": ">>> "}                 -> {"found": true, "screen": {...}}
-send_keys     {"session": "s1", "keys": ["6 * 7", "Enter"]}     -> ok
-wait_for      {"session": "s1", "text": "42"}                   -> {"found": true, "screen": {...}}
-session_stop  {"session": "s1"}                                 -> {"signal": 1}
-```
-
-**By hand, without an agent.** Each line you type is keys separated by spaces, and the screen is
-printed after it:
+To try it without an agent, type keys separated by spaces. The screen is printed after each line:
 
 ```console
-$ termpilot run -- cat
+$ ~/.local/bin/termpilot run -- cat
 hello Space world Enter
 Ctrl+d
 ```
 
-**From code.** Any MCP client works; see [TypeScript and Go examples](docs/clients.md).
+## Use cases
 
-## Test
-
-From a clone of this repo, with [Blood and Clang](docs/development.md#build-from-source) installed:
-
-```sh
-blood check
-blood test
-```
-
-The suite starts real programs in real terminals and takes a few seconds. Expect `failed=0`.
+- **Build terminal apps with an agent.** It can run the app, press keys and see what is wrong,
+  instead of guessing from the code.
+- **Test a TUI end to end.** Drive menus, forms and shortcuts, and check what is on screen.
+- **Get through interactive prompts**, such as installers, setup wizards and `git rebase -i`.
+- **Work in REPLs and debuggers**, such as `python`, `psql` and `gdb`, without losing state between
+  steps.
+- **Watch long-running programs.** Start a dev server and wait for the line that says it is ready.
+- **Check layouts at different sizes** by resizing the terminal.
 
 ## Tools
 
@@ -92,9 +74,13 @@ The suite starts real programs in real terminals and takes a few seconds. Expect
 `keys` are literal text or named keys: `Enter`, `Tab`, `Esc`, `Backspace`, `Up`, `Down`, `Left`,
 `Right`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`, `Ctrl+<letter>` and `Alt+<letter>`.
 
-The [tool guide](docs/tools.md) covers waiting, exit codes, limits and errors.
-
 Programs run with your permissions. termpilot is not a sandbox.
+
+## Documentation
+
+- [Tool guide](docs/tools.md): waiting, keys, exit codes, limits and errors
+- [Use it from code](docs/clients.md): TypeScript and Go examples
+- [Development](docs/development.md): building, design, CI and releases
 
 ## Platforms
 
@@ -104,14 +90,26 @@ Programs run with your permissions. termpilot is not a sandbox.
 | Linux arm64 | tested on Ubuntu 18.04 and 24.04, Debian 12 and Alpine |
 | Linux x86-64 | tested on Ubuntu 24.04 |
 | Intel Macs | no binary |
-| The BSDs, illumos | not possible yet: Blood 0.0.30 has no target for them |
+| The BSDs, illumos | not possible yet: Blood has no target for them |
 
 The Linux binaries are static, so they don't depend on the distribution's C library.
 
-## Transcript
+## Test
 
-Claude Code driving the counter fixture (`fixture/main.blood`) through the release binary. `>` is a
-tool call and `<` is its result.
+termpilot is written in [Blood](https://github.com/anomalyco/blood). With
+[Blood and Clang](docs/development.md#build-from-source) installed, run this in a clone of the repo:
+
+```sh
+blood check
+blood test
+```
+
+The tests start real programs in real terminals and take a few seconds. Expect `failed=0`.
+
+<details>
+<summary>Transcript: Claude Code driving the test app in <code>fixture/</code></summary>
+
+`>` is a tool call and `<` is its result.
 
 ```text
 > session_start {"command": "/path/to/counter", "rows": 8, "cols": 40}
@@ -131,6 +129,8 @@ tool call and `<` is its result.
 > session_stop {"session": "s1"}
 < {"exit_code":0}
 ```
+
+</details>
 
 ## License
 

@@ -1,13 +1,20 @@
-# Tests and builds on every platform. A v* tag also publishes the binaries as a GitHub release.
-name: release
+# Tests and builds on every platform, for each push to main and each pull request. A v* tag also publishes the binaries as a GitHub release.
+name: ci
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request replaces the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -41,6 +48,9 @@ jobs:
           blood build termpilot.main --release ${{ matrix.flags }} -o dist/termpilot-${{ matrix.name }}
       - name: Try the binary
         run: printf 'hello Enter\nCtrl+d\n' | dist/termpilot-${{ matrix.name }} run -- cat 2>&1 | tee /dev/stderr | grep -q 'exit code 0'
+      - name: Check the version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$(dist/termpilot-${{ matrix.name }} --version)" = "termpilot ${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@v7
         with:
           name: termpilot-${{ matrix.name }}

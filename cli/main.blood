@@ -5,6 +5,7 @@ priv const USAGE: str = """
     usage:
       termpilot mcp                    serve MCP on stdin and stdout
       termpilot run -- <cmd> [args]    drive one program by hand
+      termpilot --version              print the version
 
     In run mode each line is keys separated by spaces, such as: hello Space world Enter
     The screen is printed after every line. Ctrl+D on an empty line ends the program.
@@ -23,6 +24,9 @@ pub fn main() -> u8 {
         }
         if args == ["--help"] || args == ["-h"] {
             return try { std.sys.Stdio.write_out(USAGE)?; 0 } catch { std.sys.IoError { .. } => 1 }
+        }
+        if args == ["--version"] || args == ["-V"] {
+            return try { std.sys.Stdio.write_out("termpilot ${termpilot.server.VERSION}\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
         }
         std.sys.Stdio.eprintln(USAGE)
         2

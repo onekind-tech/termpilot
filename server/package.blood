@@ -1,7 +1,7 @@
 /// The MCP layer: the engine's sessions as tools on a stdio server.
 Package {
     name: "termpilot.server"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "."
     ffi: Ffi {}
     deps: [
