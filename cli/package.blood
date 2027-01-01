@@ -1,0 +1,14 @@
+/// The `termpilot` command.
+Package {
+    name: "termpilot"
+    version: "0.1.0"
+    src: "."
+    entry: "termpilot.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "termpilot.engine", allow_ffi: true }
+        Dep { name: "termpilot.server", allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "mcp", source: .Blood }
+    ]
+}

@@ -1,0 +1,117 @@
+/// `termpilot mcp` and `termpilot run -- <cmd>`.
+namespace termpilot
+
+priv const USAGE: str = """
+    usage:
+      termpilot mcp                    serve MCP on stdin and stdout
+      termpilot run -- <cmd> [args]    drive one program by hand
+
+    In run mode each line is keys separated by spaces, such as: hello Space world Enter
+    The screen is printed after every line. Ctrl+D on an empty line ends the program.
+
+    """
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let args = std.os.args()
+        if args == ["mcp"] { return serve() }
+        if args.len() > 2 && args[0] == "run" && args[1] == "--" {
+            return try { run(args[2].clone(), args.view_of()[3..].to_vec())? } catch {
+                termpilot.engine.Error { message } => complain(message)
+                std.sys.IoError { kind, .. } => complain(kind.message())
+            }
+        }
+        if args == ["--help"] || args == ["-h"] {
+            return try { std.sys.Stdio.write_out(USAGE)?; 0 } catch { std.sys.IoError { .. } => 1 }
+        }
+        std.sys.Stdio.eprintln(USAGE)
+        2
+    }
+}
+
+priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Signals, pty.PtySys, std.os.Libc } {
+    try {
+        termpilot.server.serve()?
+        0
+    } catch {
+        mcp.Error { message, .. } => complain(message)
+        std.sys.IoError { kind, .. } => complain(kind.message())
+    }
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("termpilot: $message")
+    1
+}
+
+/// Runs one program, printing its screen at the start and after each line of keys.
+pub fn run(command: str, args: Vec<str>) -> u8
+    needs { std.sys.Stdio, pty.PtySys, std.os.Libc }
+    fails { termpilot.engine.Error, std.sys.IoError }
+{
+    let s = termpilot.engine.Session.start(termpilot.engine.Options { command: command.clone(), args: args.clone() })?
+    errdefer { let _ = termpilot.engine.Session.kill(move s) }
+    show(mut s)?
+    let typed = std.bytes.Bytes.new()
+    // ponytail: the child's output is not read while we block on stdin; the MCP server's poll loop does both.
+    while !s.exited() && read_line(mut typed)? is .Some(line) {
+        s.send_keys(parse_keys(line)) catch {
+            termpilot.engine.Error { message } => { let _ = complain(message) }
+        }
+        show(mut s)?
+    }
+    let status = termpilot.engine.Session.stop(move s)
+    std.sys.Stdio.eprintln("termpilot: ${termpilot.engine.describe(status)}")
+    0
+}
+
+/// Lets the screen settle, then prints it between rules.
+priv fn show(mut s: termpilot.engine.Session)
+    needs { std.sys.Stdio, pty.PtySys, std.os.Libc }
+    fails { termpilot.engine.Error, std.sys.IoError }
+{
+    let _ = s.wait(termpilot.engine.Wait.new(.Idle(300), 5_000)?)
+    let screen = s.screen()
+    std.sys.Stdio.write_out("--- cursor ${screen.cursor_row},${screen.cursor_col}\n${screen.text}\n---\n")?
+}
+
+/// Splits a line into `send_keys` items; `Space` stands for a space.
+priv fn parse_keys(line: str) -> Vec<str> {
+    let keys: Vec<str> = []
+    for word in line.split(" ") {
+        if word == "Space" { keys.push(" ") } else if !word.is_empty() { keys.push(word.clone()) }
+    }
+    keys
+}
+
+/// The next stdin line without its newline, or `.None` at the end. `buf` keeps what is left over.
+priv fn read_line(mut buf: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let end = std.bytes.find_byte2(buf, 0, buf.len(), '\n', '\n')
+        if end < buf.len() {
+            let line = std.text.from_utf8_lossy(buf.view_range(0, end))
+            buf.consume(end + 1)
+            return .Some(line)
+        }
+        if std.sys.Stdio.read_in_max(mut buf, 4_096)? == 0 {
+            if buf.is_empty() { return .None }
+            let line = std.text.from_utf8_lossy(buf)
+            buf.clear()
+            return .Some(line)
+        }
+    }
+}
+
+test "a line of keys splits on spaces" {
+    assert parse_keys("hello Space  world Enter") == ["hello", " ", "world", "Enter"]
+    assert parse_keys("").is_empty()
+}
+
+test "run prints the screen after each line" {
+    provide { std.sys.Stdio.Capture, std.os.Libc, pty.PtySys } {
+        std.sys.Stdio.Capture.feed_text("hi Enter\nCtrl+d\n")
+        assert run("cat", [])? == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("--- cursor 2,0\nhi\nhi\n")
+    }
+}
