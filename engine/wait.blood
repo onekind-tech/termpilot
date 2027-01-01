@@ -9,6 +9,9 @@ pub const WAIT_TICK_MS: u64 = 25
 /// What a `Wait` is for.
 pub enum Goal {
     Text(str)
+    /// Text, once the screen has changed since the start of the wait, or if it is there at the end.
+    /// For waiting on an action when the text may already be visible.
+    NewText(str)
     /// The screen stays the same for this many milliseconds, counted from the start of the wait.
     Idle(u64)
 }
@@ -37,12 +40,23 @@ pub fn Wait.new(move goal: Goal, timeout_ms: u64) -> Wait fails { Error } {
     Wait { goal, start_ns: now, deadline_ns: now + timeout_ms * 1_000_000 }
 }
 
+/// Starts the clock again, with the same timeout. Changes up to now no longer count.
+pub fn Wait.restart(mut w: Wait) {
+    let now = std.perf.now_ns()
+    w.deadline_ns = now + (w.deadline_ns - w.start_ns)
+    w.start_ns = now
+}
+
 /// Looks at `s` as of its last `pump`.
 pub fn Wait.check(w: Wait, s: Session) -> WaitState {
     let now = std.perf.now_ns()
     match w.goal {
         .Text(text) => {
             if s.shows(text) { return .Met }
+            if s.exited() { return .Exited }
+        }
+        .NewText(text) => {
+            if s.shows(text) && (s.changed_ns > w.start_ns || now >= w.deadline_ns) { return .Met }
             if s.exited() { return .Exited }
         }
         .Idle(quiet_ms) => {

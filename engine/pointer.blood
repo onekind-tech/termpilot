@@ -1,0 +1,134 @@
+/// Mouse actions and pastes, in the form the program asked its terminal for.
+namespace termpilot.engine
+
+/// Most clicks or wheel steps in one action.
+pub const MAX_COUNT: u64 = 100
+
+/// A place on the screen.
+pub enum Spot {
+    /// A 0-based cell.
+    At { row: u64, col: u64 }
+    /// The start of text that is visible exactly once.
+    Text(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Click
+    ScrollUp
+    ScrollDown
+}
+
+/// What to do with the mouse.
+pub struct Mouse {
+    pub action: Action = .Click
+    /// `.None` is the middle of the screen.
+    pub at: Option<Spot> = .None
+    /// Where a click that started at `at` is let go: a drag.
+    pub to: Option<Spot> = .None
+    pub button: vt.MouseButton = .Left
+    /// Clicks or wheel steps.
+    pub count: u64 = 1
+}
+
+/// The bytes for `m`. Fails when the program has not asked for mouse input.
+pub fn encode_mouse(term: vt.Terminal, m: Mouse) -> std.bytes.Bytes fails { Error } {
+    if m.count == 0 || m.count > MAX_COUNT { fail Error { message: "count must be between 1 and $MAX_COUNT" } }
+    if m.to is .Some(_) && !(m.action is .Click) { fail Error { message: "to_row and to_col are for a drag; scrolling takes only count" } }
+    let (row, col) = match m.at {
+        .Some(spot) => locate(term, spot)?
+        .None => (term.rows() / 2, term.cols() / 2)
+    }
+    let button: vt.MouseButton = match m.action { .Click => m.button, .ScrollUp => .WheelUp, .ScrollDown => .WheelDown }
+    let press = term.encode_mouse(vt.MouseEvent { button, row, col })
+    if press.is_empty() {
+        // The oldest mouse mode can't name far cells, but it can always name the first one.
+        if !term.encode_mouse(vt.MouseEvent { button, row: 0, col: 0 }).is_empty() {
+            fail Error { message: "row $row, col $col is too far out for the program's mouse mode; aim closer to the top left or use keys" }
+        }
+        fail Error { message: "the program has not turned on mouse input; use keys instead" }
+    }
+    // A real pointer arrives before it clicks. Programs that don't follow movement get nothing here.
+    let out = term.encode_mouse(vt.MouseEvent { button: .None, action: .Move, row, col })
+    for _ in 0..m.count {
+        out.push_bytes(press)
+        if !(m.action is .Click) { continue }
+        let (end_row, end_col) = match m.to { .Some(spot) => locate(term, spot)?, .None => (row, col) }
+        if m.to is .Some(_) {
+            out.push_bytes(term.encode_mouse(vt.MouseEvent { button, action: .Move, row: end_row, col: end_col }))
+        }
+        out.push_bytes(term.encode_mouse(vt.MouseEvent { button, action: .Release, row: end_row, col: end_col }))
+    }
+    out
+}
+
+/// The cell of `spot`, which must be on the screen.
+pub fn locate(term: vt.Terminal, spot: Spot) -> (u64, u64) fails { Error } {
+    match spot {
+        .At { row, col } => {
+            if row >= term.rows() || col >= term.cols() {
+                fail Error { message: "row $row, col $col is off the ${term.rows()} by ${term.cols()} screen; both count from 0" }
+            }
+            (row, col)
+        }
+        .Text(text) => {
+            let found = find(term, text)
+            if found.len() == 1 { return found[0] }
+            if found.is_empty() { fail Error { message: "'$text' is not on one row of the screen" } }
+            let places = ""
+            for (row, col) in found { places.push("${if places.is_empty() { "" } else { "; " }}row $row, col $col") }
+            fail Error { message: "'$text' is on the screen ${found.len()} times: $places. Use row and col" }
+        }
+    }
+}
+
+/// Where `text` starts, each time it is on the screen. Columns are cells, so a wide character is two.
+fn find(term: vt.Terminal, text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if text.is_empty() { return out }
+    for row in 0..term.rows() {
+        let line = ""
+        // The column each byte of `line` is in.
+        let cols: Vec<u64> = []
+        for col in 0..term.cols() {
+            let cell = cell_text(term, row, col)
+            line.push(cell)
+            for _ in 0..cell.len() { cols.push(col) }
+        }
+        let from: u64 = 0
+        while (try line.find_from(text, from)) is .Ok(at) {
+            out.push((row, cols[at]))
+            from = at + text.len()
+        }
+    }
+    out
+}
+
+/// What one cell shows: a space when empty, nothing for the second half of a wide character.
+fn cell_text(term: vt.Terminal, row: u64, col: u64) -> str {
+    let cell = term.cell(row, col)
+    if cell.width() is .WideTail { return "" }
+    // 0 for an empty cell and for a character made of several code points.
+    let cp = cell.codepoint()
+    if cp == 0 {
+        let text = term.grapheme_at(row, col)
+        return if text.is_empty() { " " } else { text }
+    }
+    let out = std.bytes.Bytes.new()
+    let _ = out.push_scalar(cp)
+    out.into_str_lossy()
+}
+
+/// Does `m` in the program.
+pub fn Session.mouse(mut s: Session, m: Mouse) needs { pty.PtySys, std.os.Libc } fails { Error } {
+    s.require_running()?
+    let bytes = encode_mouse(s.term, m)?
+    s.send(bytes)?
+}
+
+/// Pastes `text`, marked as a paste when the program asked for that.
+pub fn Session.paste(mut s: Session, text: str) needs { pty.PtySys, std.os.Libc } fails { Error } {
+    s.require_running()?
+    let bytes = s.term.encode_paste(text)
+    s.send(bytes)?
+}

@@ -149,6 +149,11 @@ pub fn Session.shows(s: Session, text: str) -> bool {
 pub fn Session.send_keys(mut s: Session, keys: [str]) needs { pty.PtySys, std.os.Libc } fails { Error } {
     s.require_running()?
     let bytes = encode_keys(s.term, keys)?
+    s.send(bytes)?
+}
+
+/// Queues `bytes` for the child and writes what it will take now.
+fn Session.send(mut s: Session, bytes: [u8]) needs { pty.PtySys, std.os.Libc } fails { Error } {
     if s.input.len() + bytes.len() > MAX_PENDING_INPUT {
         fail Error { message: "the process is not reading its input; ${s.input.len()} bytes are still waiting" }
     }

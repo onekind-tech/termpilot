@@ -9,8 +9,8 @@ client, such as Claude Code.
 ```text
 session_start {"command": "python3", "args": ["-q"]}            -> {"session": "s1"}
 wait_for      {"session": "s1", "text": ">>> "}                 -> {"found": true, "screen": {...}}
-send_keys     {"session": "s1", "keys": ["6 * 7", "Enter"]}     -> ok
-wait_for      {"session": "s1", "text": "42"}                   -> {"found": true, "screen": {...}}
+send_keys     {"session": "s1", "keys": ["6 * 7", "Enter"],
+               "wait_for": "42"}                              -> {"found": true, "screen": {...}}
 ```
 
 ## Install
@@ -64,15 +64,21 @@ Ctrl+d
 | Tool | Arguments | Result |
 |---|---|---|
 | `session_start` | `command`, `args?`, `cwd?`, `rows=24`, `cols=80`, `env?` | `{session}` |
-| `screen` | `session` | `{text, cursor_row, cursor_col, rows, cols, exited}` |
-| `send_keys` | `session`, `keys` | `ok` |
+| `screen` | `session`, `styles=false` | `{text, cursor_row, cursor_col, rows, cols, exited}`, or `{screen, styles}` |
+| `send_keys` | `session`, `keys`, *wait* | `ok`, or as the wait |
+| `paste` | `session`, `text`, *wait* | `ok`, or as the wait |
+| `mouse` | `session`, `action=click`, `text?` or `row?` and `col?`, `to_row?`, `to_col?`, `button=left`, `count=1`, *wait* | `ok`, or as the wait |
 | `wait_for` | `session`, `text`, `timeout_ms=5000` | `{found, screen}` |
 | `wait_idle` | `session`, `quiet_ms=300`, `timeout_ms=5000` | `{screen}` |
 | `resize` | `session`, `rows`, `cols` | `ok` |
 | `session_stop` | `session` | `{exit_code}` or `{signal}` |
 
-`keys` are literal text or named keys: `Enter`, `Tab`, `Esc`, `Backspace`, `Up`, `Down`, `Left`,
-`Right`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`, `Ctrl+<letter>` and `Alt+<letter>`.
+*wait* is `wait_for` (a text) or `quiet_ms`, with `timeout_ms=5000`: act, wait and get the screen in
+one call.
+
+`keys` are literal text or named keys: `Enter`, `Tab`, `Esc`, `Backspace`, `Delete`, `Insert`, `Up`, `Down`, `Left`,
+`Right`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`, `Ctrl+<letter>` and
+`Alt+<letter>`. `Ctrl+`, `Alt+` and `Shift+` also go before a named key, such as `Shift+Tab`.
 
 Programs run with your permissions. termpilot is not a sandbox.
 

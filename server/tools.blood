@@ -23,6 +23,46 @@ priv struct SessionArgs {
 priv struct KeysArgs {
     priv session: str
     priv keys: Vec<str>
+    /// Wait for this text, or for `quiet_ms` without changes, and answer with the screen.
+    priv wait_for: Option<str> = .None
+    priv quiet_ms: Option<u64> = .None
+    priv timeout_ms: u64 = 5_000
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PasteArgs {
+    priv session: str
+    priv text: str
+    /// Wait for this text, or for `quiet_ms` without changes, and answer with the screen.
+    priv wait_for: Option<str> = .None
+    priv quiet_ms: Option<u64> = .None
+    priv timeout_ms: u64 = 5_000
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MouseArgs {
+    priv session: str
+    priv action: str = "click"
+    priv text: str = ""
+    priv row: Option<u64> = .None
+    priv col: Option<u64> = .None
+    priv to_row: Option<u64> = .None
+    priv to_col: Option<u64> = .None
+    priv button: str = "left"
+    priv count: u64 = 1
+    /// Wait for this text, or for `quiet_ms` without changes, and answer with the screen.
+    priv wait_for: Option<str> = .None
+    priv quiet_ms: Option<u64> = .None
+    priv timeout_ms: u64 = 5_000
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScreenArgs {
+    priv session: str
+    priv styles: bool = false
 }
 
 @derive(std.Json)
@@ -61,6 +101,12 @@ priv struct Found {
 }
 
 @derive(std.Json)
+priv struct Painted {
+    priv screen: termpilot.engine.Screen
+    priv styles: Vec<termpilot.engine.Styled>
+}
+
+@derive(std.Json)
 priv struct Settled {
     priv screen: termpilot.engine.Screen
 }
@@ -73,7 +119,7 @@ priv struct Stopped {
     priv signal: Option<u32> = .None
 }
 
-priv const INSTRUCTIONS: str = "Runs terminal programs in hidden terminals. session_start, then wait_for some text or wait_idle, read the screen, send_keys, and wait again before reading. To get a program's own exit code, wait until screen reports exited before session_stop. Stop sessions you no longer need. After Esc, vim can take a second to redraw: keys sent right away still work, but use wait_idle with quiet_ms 1200 before reading the screen."
+priv const INSTRUCTIONS: str = "Runs terminal programs in hidden terminals. session_start, then wait_for some text or wait_idle. send_keys, paste and mouse can wait too: pass wait_for or quiet_ms and the answer has the new screen, so there is no need for a second call. To get a program's own exit code, wait until screen reports exited before session_stop. Stop sessions you no longer need. After Esc, vim can take a second to redraw: keys sent right away still work, but use wait_idle with quiet_ms 1200 before reading the screen."
 
 priv fn tool(name: str, description: str, properties: str, required: str) -> mcp.Tool fails { mcp.Error } {
     let schema = "{\"type\":\"object\",\"properties\":{$properties},\"required\":[$required],\"additionalProperties\":false}"
@@ -84,6 +130,8 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
     let session = r#""session":{"type":"string","description":"Id from session_start"}"#
     let timeout = r#""timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"default":5000}"#
     let size = r#""rows":{"type":"integer","minimum":1,"maximum":1000},"cols":{"type":"integer","minimum":1,"maximum":1000}"#
+    let pointer = r#""action":{"type":"string","enum":["click","scroll_up","scroll_down"],"default":"click"},"text":{"type":"string","description":"Visible text to aim at"},"row":{"type":"integer","minimum":0,"description":"0-based, like cursor_row"},"col":{"type":"integer","minimum":0},"to_row":{"type":"integer","minimum":0,"description":"With to_col: drag to here"},"to_col":{"type":"integer","minimum":0},"button":{"type":"string","enum":["left","middle","right"],"default":"left"},"count":{"type":"integer","minimum":1,"maximum":100,"default":1,"description":"Clicks or wheel steps; 2 is a double click"}"#
+    let then = r#""wait_for":{"type":"string","description":"Then wait until this text is visible and return {found, screen}. Text that is already visible counts once the screen has changed"},"quiet_ms":{"type":"integer","minimum":0,"description":"Or wait until the screen has not changed for this long and return {screen}. 300 suits most programs"},"#
     mcp.Catalog.new(tools: [
         tool(
             "session_start",
@@ -93,15 +141,27 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
         )?,
         tool(
             "screen",
-            "Read the visible screen: one line per row, trailing spaces trimmed, 0-based cursor. Still works after the program exits.",
-            session,
+            "Read the visible screen: one line per row, trailing spaces trimmed, 0-based cursor. Still works after the program exits. styles adds where text is colored, bold or highlighted, to see what is selected.",
+            "$session,\"styles\":{\"type\":\"boolean\",\"default\":false}",
             r#""session""#,
         )?,
         tool(
             "send_keys",
-            "Send keys in order. Each item is literal text or one named key: Enter, Tab, Esc, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, Ctrl+<letter>, Alt+<letter>, F1-F12.",
-            "$session,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}",
+            "Send keys in order. Each item is literal text or one named key: Enter, Tab, Esc, Backspace, Delete, Insert, Up, Down, Left, Right, Home, End, PageUp, PageDown, F1-F12, Ctrl+<letter>, Alt+<letter>, or a named key after Shift+, Ctrl+ or Alt+, such as Shift+Tab. Returns ok, or the screen if asked to wait.",
+            "$session,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},$then$timeout",
             r#""session","keys""#,
+        )?,
+        tool(
+            "paste",
+            "Paste text as a terminal does, so the program can tell it from typing. Returns ok, or the screen if asked to wait.",
+            "$session,\"text\":{\"type\":\"string\"},$then$timeout",
+            r#""session","text""#,
+        )?,
+        tool(
+            "mouse",
+            "Click, drag or scroll in a program that uses the mouse. Aim with text that is on the screen once, or with row and col. Without either it is the middle of the screen. Returns ok, or the screen if asked to wait.",
+            "$session,$pointer,$then$timeout",
+            r#""session""#,
         )?,
         tool(
             "wait_for",
