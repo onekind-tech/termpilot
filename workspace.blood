@@ -1,5 +1,5 @@
 /// termpilot: drive any terminal program from an AI agent. One member per layer, plus a test fixture.
 Workspace {
     toolchain: "0.0.30"
-    members: ["engine"]
+    members: ["engine", "fixture"]
 }
