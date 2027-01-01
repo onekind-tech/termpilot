@@ -1,0 +1,164 @@
+/// End-to-end tests: real children in real ptys.
+namespace termpilot.engine
+
+priv fn start(command: str, move args: Vec<str>) -> Session needs { pty.PtySys, std.os.Libc } fails { Error } {
+    Session.start(Options { command: command.clone(), args })?
+}
+
+/// Why `o` fails to start, or `""` if it starts.
+priv fn start_error(o: Options) -> str needs { pty.PtySys, std.os.Libc } {
+    try {
+        let s = Session.start(o)?
+        let _ = Session.kill(move s)
+        ""
+    } catch {
+        Error { message } => message
+    }
+}
+
+priv fn wait_for(mut s: Session, text: str, timeout_ms: u64 = 10_000) -> WaitState
+    needs { pty.PtySys, std.os.Libc } fails { Error }
+{
+    s.wait(Wait.new(.Text(text.clone()), timeout_ms)?)
+}
+
+/// Waits for the child to end by itself, then stops the session.
+priv fn finish(move s: Session) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    for _ in 0..400 {
+        s.pump()
+        if s.exited() { break }
+        let none: Vec<std.os.PollFd> = []
+        poll_any(mut none, 25)
+    }
+    Session.stop(move s)
+}
+
+test "the counter counts to three and quits with 0" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let dir = std.r#test.TempDir.with_prefix("termpilot")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app = dir.join("counter")?
+        counter.build(app)?
+
+        let s = start(app, [])?
+        errdefer { let _ = Session.kill(move s) }
+        assert wait_for(mut s, "Count: 0")? == .Met
+        s.send_keys(["Enter", "Enter", "Enter"])?
+        assert wait_for(mut s, "Count: 3")? == .Met
+        s.send_keys(["q"])?
+        assert finish(move s) == .Exited(0)
+    }
+}
+
+test "printf output stays readable after exit, and a dead process refuses input" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("printf", ["hello\\n"])?
+        errdefer { let _ = Session.kill(move s) }
+        assert wait_for(mut s, "hello")? == .Met
+        assert wait_for(mut s, "goodbye")? == .Exited
+        assert s.screen().exited
+        assert s.screen().text.starts_with("hello\n")
+        assert (try s.send_keys(["x"])) is .Err(e) && e.message.contains("exit code 0")
+        assert (try s.resize(30, 90)) is .Err(_)
+        assert Session.stop(move s) == .Exited(0)
+    }
+}
+
+test "cat echoes typed text and exits on Ctrl+D" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("cat", [])?
+        errdefer { let _ = Session.kill(move s) }
+        s.send_keys(["typed text", "Enter"])?
+        // Once from the tty's echo, once from cat.
+        assert wait_for(mut s, "typed text\ntyped text")? == .Met
+        s.send_keys(["Ctrl+d"])?
+        assert finish(move s) == .Exited(0)
+    }
+}
+
+test "resize changes the size the child sees" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("sh", ["-c", "stty size; read x; stty size; read x"])?
+        errdefer { let _ = Session.kill(move s) }
+        assert wait_for(mut s, "24 80")? == .Met
+        s.resize(40, 100)?
+        assert s.screen().rows == 40 && s.screen().cols == 100
+        s.send_keys(["Enter"])?
+        assert wait_for(mut s, "40 100")? == .Met
+        assert (try s.resize(0, 80)) is .Err(_)
+        let _ = Session.stop(move s)
+    }
+}
+
+test "waiting for text that never appears times out on time" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("cat", [])?
+        errdefer { let _ = Session.kill(move s) }
+        let t0 = std.perf.now_ns()
+        assert wait_for(mut s, "never", 300)? == .TimedOut
+        let ms = (std.perf.now_ns() - t0) / 1_000_000
+        assert ms >= 300 && ms < 3_000
+        assert (try Wait.new(.Text("x"), MAX_TIMEOUT_MS + 1)) is .Err(_)
+        let _ = Session.stop(move s)
+    }
+}
+
+test "wait idle outlasts a burst of output" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("sh", ["-c", "for i in 1 2 3 4; do echo tick$$i; sleep 0.1; done; cat"])?
+        errdefer { let _ = Session.kill(move s) }
+        assert s.wait(Wait.new(.Idle(600), 10_000)?) == .Met
+        assert s.shows("tick4")
+        let _ = Session.stop(move s)
+    }
+}
+
+test "stopping a session kills sleep" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let s = start("sleep", ["1000"])?
+        let pid = s.pty.process_id().raw().to_u64()
+        let status = Session.stop(move s)
+        assert status is .Signaled(_)
+        // Signal 0 only asks whether the process exists.
+        assert (try std.sys.Process.kill(pid, 0)) is .Err(_)
+    }
+}
+
+test "a child that never reads cannot block us" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("sh", ["-c", "stty raw -echo; echo ready; exec sleep 1000"])?
+        errdefer { let _ = Session.kill(move s) }
+        assert wait_for(mut s, "ready")? == .Met
+        let big = ""
+        for _ in 0..50_000 { big.push("0123456789") }
+        let t0 = std.perf.now_ns()
+        s.send_keys([big.clone()])?
+        s.pump()
+        s.send_keys([big.clone()])?
+        assert (try s.send_keys([big])) is .Err(e) && e.message.contains("not reading")
+        assert (std.perf.now_ns() - t0) / 1_000_000 < 20_000
+        let _ = Session.kill(move s)
+    }
+}
+
+test "a missing program and a missing directory are reported" {
+    provide { std.os.Libc, pty.PtySys } {
+        assert start_error(Options { command: "no-such-program-xyz" }).contains("no-such-program-xyz")
+        assert start_error(Options { command: "cat", cwd: "/no/such/dir" }).contains("could not start")
+    }
+}
+
+test "eight sessions start and a ninth is refused until one stops" {
+    provide { std.os.Libc, pty.PtySys } {
+        let pool = Pool.new()
+        defer Pool.kill_all(move pool)
+        let ids: Vec<str> = []
+        for _ in 0..MAX_SESSIONS { ids.push(pool.start(Options { command: "cat" })?) }
+        assert pool.slots.len_linear() == 8
+        assert (try pool.start(Options { command: "cat" })) is .Err(e) && e.message.contains("8 sessions")
+        let _ = pool.stop(ids[0])?
+        assert (try pool.index(ids[0])) is .Err(e) && e.message.contains("unknown session")
+        let ninth = pool.start(Options { command: "cat" })?
+        assert ninth == "s9"
+    }
+}
