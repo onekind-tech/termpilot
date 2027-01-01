@@ -96,8 +96,7 @@ The Linux binaries are static, so they don't depend on the distribution's C libr
 
 ## Test
 
-termpilot is written in [Blood](https://github.com/anomalyco/blood). With
-[Blood and Clang](docs/development.md#build-from-source) installed, run this in a clone of the repo:
+With [Blood and Clang](docs/development.md#build-from-source) installed, run this in a clone of the repo:
 
 ```sh
 blood check
@@ -135,3 +134,7 @@ The tests start real programs in real terminals and take a few seconds. Expect `
 ## License
 
 [MIT](LICENSE)
+
+---
+
+Built with 🩸 [Blood](https://github.com/anomalyco/blood) by [onekind.tech](https://onekind.tech)
