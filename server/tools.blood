@@ -65,7 +65,7 @@ priv struct Settled {
     priv screen: termpilot.engine.Screen
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Stopped {
     @std.Json(omit_empty: true)
     priv exit_code: Option<u32> = .None
