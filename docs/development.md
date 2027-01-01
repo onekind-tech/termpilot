@@ -10,6 +10,30 @@
 Run `blood check`, `blood lint` and `blood test` after every edit. The end-to-end tests build the
 fixture with the `blood` on your `PATH`, then start it and programs such as `cat`, `sh` and `sleep`.
 
+## Build from source
+
+You need Clang (on a Mac, `xcode-select --install`; on Linux, Clang 18+) and Blood:
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/onekind-tech/termpilot.git
+cd termpilot
+mkdir -p dist
+blood build termpilot.main --release -o dist/termpilot
+```
+
+On Linux this binary needs a C library at least as new as the one on the machine that built it. For a
+static binary that runs on any distribution, install `musl-dev` and add
+`--target x86_64-unknown-linux-musl` or `--target aarch64-unknown-linux-musl`.
+
+## Release
+
+Push a tag such as `v0.1.0`. The `release` workflow tests and builds on macOS arm64, Linux x86-64 and
+Linux arm64, then publishes the binaries and `SHA256SUMS`, which `install.sh` downloads. Run the
+workflow by hand to do everything except publish.
+
 ## How it works
 
 The server is one thread. It waits in one `poll` call for stdin, signals and every program's

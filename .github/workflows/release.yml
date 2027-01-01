@@ -1,0 +1,67 @@
+# Tests and builds on every platform. A v* tag also publishes the binaries as a GitHub release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { name: macos-arm64, runner: macos-15 }
+          # musl makes one static binary that runs on any distribution.
+          - { name: linux-x64, runner: ubuntu-24.04, flags: --target x86_64-unknown-linux-musl }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, flags: --target aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-dev
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/.*toolchain[^"]*"\([0-9.]*\)".*/\1/p' workspace.blood)
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - name: Build
+        run: |
+          mkdir -p dist
+          blood build termpilot.main --release ${{ matrix.flags }} -o dist/termpilot-${{ matrix.name }}
+      - name: Try the binary
+        run: printf 'hello Enter\nCtrl+d\n' | dist/termpilot-${{ matrix.name }} run -- cat 2>&1 | tee /dev/stderr | grep -q 'exit code 0'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: termpilot-${{ matrix.name }}
+          path: dist/termpilot-${{ matrix.name }}
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum termpilot-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes termpilot-* SHA256SUMS

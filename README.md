@@ -6,27 +6,20 @@ over stdio, written in [Blood](https://github.com/anomalyco/blood).
 
 ## Install
 
-termpilot runs on macOS 15+ (Apple Silicon) and Linux (glibc 2.27+). There are no prebuilt binaries
-yet, so you build it with Blood and Clang (on a Mac, `xcode-select --install`; on Linux, Clang 18+).
-The finished binary needs neither.
+On macOS 15+ (Apple Silicon) or any Linux (x86-64 or arm64):
 
 ```sh
-# 1. Blood, the compiler
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
-
-# 2. termpilot
-git clone https://github.com/onekind-tech/termpilot.git
-cd termpilot
-mkdir -p dist
-blood build termpilot.main --release -o dist/termpilot
-
-# 3. Add it to Claude Code
-claude mcp add termpilot -- "$PWD/dist/termpilot" mcp
+curl -fsSL https://raw.githubusercontent.com/onekind-tech/termpilot/main/install.sh | sh
 ```
 
-If step 2 stops with `dlopen refused ... libLLVM.dylib`, add `--lto thin` to the build command
-([why](docs/development.md#build-problems)).
+This checks the download against its checksum and puts one binary in `~/.local/bin`. Then add it to
+Claude Code:
+
+```sh
+claude mcp add termpilot -- ~/.local/bin/termpilot mcp
+```
+
+To build it yourself, see [building from source](docs/development.md#build-from-source).
 
 ## Examples
 
@@ -52,7 +45,7 @@ session_stop  {"session": "s1"}                                 -> {"signal": 1}
 printed after it:
 
 ```console
-$ dist/termpilot run -- cat
+$ termpilot run -- cat
 hello Space world Enter
 Ctrl+d
 ```
@@ -60,6 +53,8 @@ Ctrl+d
 **From code.** Any MCP client works; see [TypeScript and Go examples](docs/clients.md).
 
 ## Test
+
+From a clone of this repo, with [Blood and Clang](docs/development.md#build-from-source) installed:
 
 ```sh
 blood check
@@ -92,9 +87,12 @@ Programs run with your permissions. termpilot is not a sandbox.
 | Platform | Status |
 |---|---|
 | macOS 15+ on Apple Silicon | tested |
-| Linux arm64, glibc 2.27+ | tested on Ubuntu 24.04 |
-| Linux x86-64, glibc 2.27+ | Blood supports it; not tested here yet |
+| Linux arm64 | tested on Ubuntu 18.04 and 24.04, Debian 12 and Alpine |
+| Linux x86-64 | tested on Ubuntu 24.04 |
+| Intel Macs | no binary |
 | The BSDs, illumos | not possible yet: Blood 0.0.30 has no target for them |
+
+The Linux binaries are static, so they don't depend on the distribution's C library.
 
 ## Transcript
 
