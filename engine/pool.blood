@@ -1,0 +1,62 @@
+/// The set of sessions one server owns.
+namespace termpilot.engine
+
+/// Most sessions open at once. A finished session counts until it is stopped.
+pub const MAX_SESSIONS: u64 = 8
+
+/// A session and the id callers use for it.
+pub linear struct Slot {
+    pub id: str
+    pub session: Session
+}
+
+/// Up to `MAX_SESSIONS` sessions. Consume it with `kill_all`.
+pub linear struct Pool {
+    pub slots: Vec<Slot>
+    priv next_id: u64
+}
+
+pub fn Pool.new() -> Pool { Pool { slots: Vec.new_linear<Slot>(), next_id: 1 } }
+
+/// Starts a session and returns its id. Ids are never reused.
+pub fn Pool.start(mut p: Pool, o: Options) -> str needs { pty.PtySys, std.os.Libc } fails { Error } {
+    if p.slots.len() >= MAX_SESSIONS {
+        fail Error { message: "all $MAX_SESSIONS sessions are in use; stop one with session_stop first" }
+    }
+    let session = Session.start(o)?
+    let id = "s${p.next_id}"
+    p.next_id += 1
+    p.slots.push_linear(Slot { id: id.clone(), session })
+    id
+}
+
+/// The index of `id` in `slots`.
+pub fn Pool.index(p: Pool, id: str) -> u64 fails { Error } {
+    for i in 0..p.slots.len() {
+        if p.slots[i].id == id { return i }
+    }
+    fail Error { message: "unknown session '$id'" }
+}
+
+/// Pumps every session.
+pub fn Pool.pump(mut p: Pool) needs { pty.PtySys, std.os.Libc } {
+    for i in 0..p.slots.len() { p.slots[i].session.pump() }
+}
+
+/// Stops one session and forgets its id.
+pub fn Pool.stop(mut p: Pool, id: str) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } fails { Error } {
+    let i = p.index(id)?
+    let Slot { session, .. } = p.slots.remove(i) catch {
+        NotFound { .. } => fail Error { message: "unknown session '$id'" }
+    }
+    Session.stop(move session)
+}
+
+/// Kills every child.
+pub fn Pool.kill_all(move p: Pool) needs { pty.PtySys, std.os.Libc } {
+    let Pool { slots, .. } = move p
+    Vec.drain_with(move slots) { move slot =>
+        let Slot { session, .. } = move slot
+        let _ = Session.kill(move session)
+    }
+}

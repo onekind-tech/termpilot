@@ -1,0 +1,233 @@
+/// One hidden terminal: a pty child process whose output feeds a `vt.Terminal`.
+namespace termpilot.engine
+
+/// Scrollback lines each session keeps.
+pub const SCROLLBACK_LINES: u64 = 1_000
+/// Largest accepted terminal height or width.
+pub const MAX_SIDE: u64 = 1_000
+/// Most input bytes held for a child that is not reading.
+pub const MAX_PENDING_INPUT: u64 = 1_048_576
+/// Most output bytes one `pump` consumes, so a flooding child can't starve its siblings.
+priv const PUMP_BYTES: u64 = 262_144
+
+/// A failure, worded for the person or agent that made the call.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// What to start and how big its terminal is.
+pub struct Options {
+    pub command: str
+    pub args: Vec<str> = []
+    /// Working directory; `""` inherits ours.
+    pub cwd: str = ""
+    /// Variables added to the inherited environment.
+    pub env: Vec<(str, str)> = []
+    pub rows: u64 = 24
+    pub cols: u64 = 80
+}
+
+/// The visible screen: one line per row with trailing spaces trimmed, and a 0-based cursor.
+@derive(Eq, Show, std.Json)
+pub struct Screen {
+    pub text: str
+    pub cursor_row: u64
+    pub cursor_col: u64
+    pub rows: u64
+    pub cols: u64
+    pub exited: bool
+}
+
+/// A running (or finished) child and its terminal. Consume it with `stop` or `kill`.
+pub linear struct Session {
+    priv pty: pty.Pty
+    priv term: vt.Terminal
+    /// Input the child has not accepted yet.
+    priv input: std.bytes.Bytes
+    priv read_buf: std.bytes.Bytes
+    priv last: Screen
+    priv changed_ns: u64
+}
+
+/// Starts `o.command` in a new terminal.
+pub fn Session.start(o: Options) -> Session needs { pty.PtySys, std.os.Libc } fails { Error } {
+    check_size(o.rows, o.cols)?
+    // A real terminal emulator names itself and lets the tty report the size.
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color")]
+    for pair in o.env { set.push(pair.clone()) }
+    let child = pty.Pty.spawn(o.command, o.args, pty.SpawnOptions {
+        cwd: o.cwd.clone(),
+        env: .Overlay { set, unset: ["LINES", "COLUMNS"] },
+        size: pty.WinSize.new(o.rows.to_u16(), o.cols.to_u16()),
+    }) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "could not start '${o.command}': ${kind.message()}" }
+    }
+    // A blocking write to a child that never reads would hang the whole server.
+    if child.wait_handle() is .PosixFd(fd) {
+        std.os.fcntl_nonblocking(fd, true) catch {
+            std.os.Errno { code } => {
+                let _ = pty.Pty.kill_and_close(move child)
+                fail Error { message: "could not prepare the terminal (errno $code)" }
+            }
+        }
+    }
+    let term = vt.Terminal.with_config(vt.Config {
+        size: vt.GridSize.new(o.rows, o.cols),
+        scrollback: .Lines(SCROLLBACK_LINES),
+    })
+    let last = read_screen(term, false)
+    Session {
+        pty: child,
+        term,
+        input: std.bytes.Bytes.new(),
+        read_buf: std.bytes.Bytes.new(),
+        last,
+        changed_ns: std.perf.now_ns(),
+    }
+}
+
+/// Moves bytes both ways without blocking: pending input out, child output into the emulator, and
+/// the emulator's answers to terminal queries back to the child.
+pub fn Session.pump(mut s: Session) needs { pty.PtySys, std.os.Libc } {
+    s.flush()
+    // Ask before reading: once the child is gone, an empty read means its last output is on screen.
+    let gone = s.pty.try_wait() is .Some(_)
+    let drained = false
+    let total: u64 = 0
+    while !drained && total < PUMP_BYTES {
+        s.read_buf.clear()
+        let n: u64 = s.pty.read_some(mut s.read_buf) ?? 0
+        if n == 0 { drained = true } else { s.term.feed(s.read_buf) }
+        total += n
+    }
+    let events: Vec<vt.Event> = []
+    s.term.drain_events(mut events)
+    for ev in events {
+        if ev is .Reply(bytes) { s.input.push_bytes(bytes) }
+    }
+    s.flush()
+    let now = read_screen(s.term, s.last.exited || (gone && drained))
+    if now != s.last {
+        s.last = now
+        s.changed_ns = std.perf.now_ns()
+    }
+}
+
+priv fn Session.flush(mut s: Session) needs { pty.PtySys, std.os.Libc } {
+    while !s.input.is_empty() {
+        let n: u64 = s.pty.write_some(s.input) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { s.input.clear() }
+                0
+            }
+        }
+        if n == 0 { return }
+        s.input.consume(n)
+    }
+}
+
+/// The screen as of the last `pump`.
+pub fn Session.screen(s: Session) -> Screen { s.last.clone() }
+
+/// Whether the child has exited and all of its output is on screen.
+pub fn Session.exited(s: Session) -> bool { s.last.exited }
+
+/// Whether `text` is visible. Spaces at the end of a row count, so `"$$ "` finds a shell prompt.
+pub fn Session.shows(s: Session, text: str) -> bool {
+    if s.last.text.contains(text) { return true }
+    let padded = ""
+    for line in s.last.text.split("\n") {
+        padded.push(line)
+        for _ in 0..s.last.cols { padded.push(" ") }
+        padded.push("\n")
+    }
+    padded.contains(text)
+}
+
+/// Sends `keys` in order; see `encode_keys` for what an item may be.
+pub fn Session.send_keys(mut s: Session, keys: [str]) needs { pty.PtySys, std.os.Libc } fails { Error } {
+    s.require_running()?
+    let bytes = encode_keys(s.term, keys)?
+    if s.input.len() + bytes.len() > MAX_PENDING_INPUT {
+        fail Error { message: "the process is not reading its input; ${s.input.len()} bytes are still waiting" }
+    }
+    s.input.push_bytes(bytes)
+    s.flush()
+}
+
+/// Changes the terminal size; the child is told through `SIGWINCH`.
+pub fn Session.resize(mut s: Session, rows: u64, cols: u64) needs { pty.PtySys, std.os.Libc } fails { Error } {
+    s.require_running()?
+    check_size(rows, cols)?
+    s.pty.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "could not resize: ${kind.message()}" }
+    }
+    s.term.resize(rows, cols)
+    s.pump()
+}
+
+/// Fails with the exit status when the child is gone.
+pub fn Session.require_running(mut s: Session) needs { pty.PtySys, std.os.Libc } fails { Error } {
+    s.pump()
+    if s.pty.try_wait() is .Some(status) {
+        fail Error { message: "the process has exited (${describe(status)})" }
+    }
+}
+
+/// Ends the session: hangs up, then kills after two seconds. A finished child keeps its own status.
+pub fn Session.stop(move s: Session) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    let Session { pty: child, .. } = move s
+    let _ = child.try_wait()
+    pty.Pty.close(move child)
+}
+
+/// Ends the session at once with `SIGKILL`.
+pub fn Session.kill(move s: Session) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    let Session { pty: child, .. } = move s
+    pty.Pty.kill_and_close(move child)
+}
+
+/// What to `poll` for, or `.None` once the child has closed its terminal.
+pub fn Session.interest(s: Session) -> Option<std.os.PollFd> {
+    if s.pty.is_eof() { return .None }
+    let .PosixFd(fd) = s.pty.wait_handle() else { return .None }
+    let events = if s.input.is_empty() { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+    .Some(std.os.PollFd { fd, events, revents: 0 })
+}
+
+/// `"exit code 0"` or `"signal 9"`.
+pub fn describe(status: pty.ExitStatus) -> str {
+    match status {
+        .Exited(code) => "exit code $code",
+        .Signaled(sig) => "signal $sig",
+        .Unknown => "unknown status",
+    }
+}
+
+/// Reads the visible screen out of `term`.
+pub fn read_screen(term: vt.Terminal, exited: bool) -> Screen {
+    let text = ""
+    for row in 0..term.rows() {
+        if row > 0 { text.push("\n") }
+        let line = term.row_text(row)
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) == ' ' { end -= 1 }
+        text.push(line[..end])
+    }
+    let cursor = term.cursor()
+    Screen {
+        text,
+        cursor_row: cursor.row,
+        cursor_col: cursor.col,
+        rows: term.rows(),
+        cols: term.cols(),
+        exited,
+    }
+}
+
+priv fn check_size(rows: u64, cols: u64) fails { Error } {
+    if rows == 0 || cols == 0 || rows > MAX_SIDE || cols > MAX_SIDE {
+        fail Error { message: "rows and cols must be between 1 and $MAX_SIDE" }
+    }
+}

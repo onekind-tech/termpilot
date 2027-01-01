@@ -1,0 +1,77 @@
+/// Bounded waits. `Wait.check` never blocks, so a server can hold many; `Session.wait` blocks on one.
+namespace termpilot.engine
+
+/// Longest accepted wait: ten minutes.
+pub const MAX_TIMEOUT_MS: u64 = 600_000
+/// A child's exit does not wake `poll`, so waits look again this often.
+pub const WAIT_TICK_MS: u64 = 25
+
+/// What a `Wait` is for.
+pub enum Goal {
+    Text(str)
+    /// The screen stays the same for this many milliseconds, counted from the start of the wait.
+    Idle(u64)
+}
+
+/// Where a `Wait` stands.
+@derive(Copy, Eq, Show)
+pub enum WaitState {
+    Pending
+    Met
+    TimedOut
+    /// The child is gone, so the text can no longer appear.
+    Exited
+}
+
+/// A goal and its deadline.
+pub struct Wait {
+    priv goal: Goal
+    priv start_ns: u64
+    priv deadline_ns: u64
+}
+
+/// Starts the clock on `goal`.
+pub fn Wait.new(move goal: Goal, timeout_ms: u64) -> Wait fails { Error } {
+    if timeout_ms > MAX_TIMEOUT_MS { fail Error { message: "timeout_ms must be at most $MAX_TIMEOUT_MS" } }
+    let now = std.perf.now_ns()
+    Wait { goal, start_ns: now, deadline_ns: now + timeout_ms * 1_000_000 }
+}
+
+/// Looks at `s` as of its last `pump`.
+pub fn Wait.check(w: Wait, s: Session) -> WaitState {
+    let now = std.perf.now_ns()
+    match w.goal {
+        .Text(text) => {
+            if s.shows(text) { return .Met }
+            if s.exited() { return .Exited }
+        }
+        .Idle(quiet_ms) => {
+            // Count from the wait's start too: the child may not have reacted to the last key yet.
+            let since = std.num.max(w.start_ns, s.changed_ns)
+            if s.exited() || now.saturating_sub(since) / 1_000_000 >= quiet_ms { return .Met }
+        }
+    }
+    if now >= w.deadline_ns { .TimedOut } else { .Pending }
+}
+
+/// Pumps `s` until `w` is settled.
+pub fn Session.wait(mut s: Session, w: Wait) -> WaitState needs { pty.PtySys, std.os.Libc } {
+    loop {
+        s.pump()
+        let state = w.check(s)
+        if !(state is .Pending) { return state }
+        let fds: Vec<std.os.PollFd> = []
+        if s.interest() is .Some(fd) { fds.push(fd) }
+        poll_any(mut fds, WAIT_TICK_MS.to_i32())
+    }
+}
+
+/// Sleeps until one of `fds` is ready or `timeout_ms` passes (`-1` waits for ever), filling in
+/// each `revents`. At most 16 descriptors.
+pub fn poll_any(mut fds: Vec<std.os.PollFd>, timeout_ms: i32) needs { std.os.Libc } {
+    let batch = std.os.poll_batch(-1, 0)
+    for i in 0..fds.len() { batch.items[i] = fds[i] }
+    // An interrupted poll reports nothing ready; callers loop anyway.
+    let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(fds.len()), timeout_ms) ?? 0
+    for i in 0..fds.len() { fds[i] = batch.items[i] }
+}

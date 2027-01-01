@@ -1,0 +1,61 @@
+/// Emulator and key encoding tests: known bytes in, no process.
+namespace termpilot.engine
+
+priv fn fed(rows: u64, cols: u64, bytes: str) -> vt.Terminal {
+    let t = vt.Terminal.new(rows, cols)
+    t.feed_str(bytes)
+    t
+}
+
+priv fn keys(t: vt.Terminal, items: [str]) -> str fails { Error } {
+    encode_keys(t, items)?.into_str_lossy()
+}
+
+test "plain text lands on the grid and trailing spaces are trimmed" {
+    let s = read_screen(fed(3, 10, "hi   \r\n  there"), false)
+    assert s.text == "hi\n  there\n"
+    assert s.cursor_row == 1 && s.cursor_col == 7
+    assert s.rows == 3 && s.cols == 10 && !s.exited
+}
+
+test "cursor moves, erases, colors and wrapping" {
+    let s = read_screen(fed(3, 5, "\x1b[31mabcde\x1b[0mfg\x1b[1;2HX\x1b[3;4H"), false)
+    assert s.text == "aXcde\nfg\n"
+    assert s.cursor_row == 2 && s.cursor_col == 3
+    assert read_screen(fed(2, 5, "abc\x1b[2J\x1b[H"), false).text == "\n"
+}
+
+test "old lines scroll off the visible screen" {
+    assert read_screen(fed(2, 5, "1\r\n2\r\n3"), false).text == "2\n3"
+}
+
+test "the alternate screen hides the primary one" {
+    let t = fed(2, 8, "shell\x1b[?1049h\x1b[Hvim")
+    assert read_screen(t, false).text == "vim\n"
+    t.feed_str("\x1b[?1049l")
+    assert read_screen(t, false).text == "shell\n"
+}
+
+test "a cursor position query is answered" {
+    let t = fed(5, 10, "ab\x1b[6n")
+    let events: Vec<vt.Event> = []
+    t.drain_events(mut events)
+    assert events.len() == 1
+    assert events[0] is .Reply(b) && std.bytes.eq(b, "\x1b[1;3R")
+}
+
+test "named keys, chords and literal text" {
+    let t = vt.Terminal.new(5, 10)
+    assert keys(t, ["Enter", "Tab", "Esc", "Backspace"])? == "\r\t\x1b\x7f"
+    assert keys(t, ["Up", "Down", "Right", "Left"])? == "\x1b[A\x1b[B\x1b[C\x1b[D"
+    assert keys(t, ["Home", "End", "PageUp", "PageDown"])? == "\x1b[H\x1b[F\x1b[5~\x1b[6~"
+    assert keys(t, ["F1", "F5", "F12"])? == "\x1bOP\x1b[15~\x1b[24~"
+    assert keys(t, ["Ctrl+c", "Ctrl+D", "Alt+x", "Alt+X"])? == "\x03\x04\x1bx\x1bX"
+    assert keys(t, ["Hello, World! é\n"])? == "Hello, World! é\r"
+    assert keys(t, ["Ctrl+Z undoes"])? == "Ctrl+Z undoes"
+    assert (try keys(t, ["Ctrl+Enter"])) is .Err(_)
+}
+
+test "arrow keys follow application cursor mode" {
+    assert keys(fed(5, 10, "\x1b[?1h"), ["Up"])? == "\x1bOA"
+}
