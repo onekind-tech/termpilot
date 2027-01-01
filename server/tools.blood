@@ -73,7 +73,7 @@ priv struct Stopped {
     priv signal: Option<u32> = .None
 }
 
-priv const INSTRUCTIONS: str = "Runs terminal programs in hidden terminals. session_start, then wait_for some text or wait_idle, read the screen, send_keys, and wait again before reading. To get a program's own exit code, wait until screen reports exited before session_stop. Stop sessions you no longer need."
+priv const INSTRUCTIONS: str = "Runs terminal programs in hidden terminals. session_start, then wait_for some text or wait_idle, read the screen, send_keys, and wait again before reading. To get a program's own exit code, wait until screen reports exited before session_stop. Stop sessions you no longer need. After Esc, vim can take a second to redraw: keys sent right away still work, but use wait_idle with quiet_ms 1200 before reading the screen."
 
 priv fn tool(name: str, description: str, properties: str, required: str) -> mcp.Tool fails { mcp.Error } {
     let schema = "{\"type\":\"object\",\"properties\":{$properties},\"required\":[$required],\"additionalProperties\":false}"
