@@ -4,6 +4,20 @@ Playwright for the terminal. termpilot runs any terminal program in a hidden ter
 a test or a script can read the screen, press keys and wait for text. It is one binary that speaks MCP
 over stdio, written in [Blood](https://github.com/anomalyco/blood).
 
+## Use cases
+
+- **Let an agent check the terminal app it is building.** It starts the app, presses keys, reads the
+  screen and fixes what looks wrong, instead of guessing from the code.
+- **Test a TUI end to end.** Drive menus, forms and shortcuts from your test suite and check what is
+  on screen, on your machine or in CI.
+- **Get through interactive prompts.** Installers, setup wizards and `git rebase -i` need a real
+  terminal, which an agent's plain shell usually can't give them.
+- **Work in REPLs and debuggers.** Keep `python`, `psql` or `gdb` open across many steps without
+  losing state.
+- **Watch long-running programs.** Start a dev server or `top`, wait for a line to appear, and read
+  the screen whenever you need it.
+- **Check layouts at different sizes.** Resize the terminal and see whether the screen still fits.
+
 ## Install
 
 On macOS 15+ (Apple Silicon) or any Linux (x86-64 or arm64):
