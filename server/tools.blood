@@ -1,0 +1,126 @@
+/// Tool names, schemas and argument shapes.
+namespace termpilot.server
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StartArgs {
+    priv command: str
+    priv args: Vec<str> = []
+    priv cwd: str = ""
+    priv rows: u64 = 24
+    priv cols: u64 = 80
+    priv env: std.Map<str, str> = Map.new<str, str>()
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SessionArgs {
+    priv session: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct KeysArgs {
+    priv session: str
+    priv keys: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WaitForArgs {
+    priv session: str
+    priv text: str
+    priv timeout_ms: u64 = 5_000
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WaitIdleArgs {
+    priv session: str
+    priv quiet_ms: u64 = 300
+    priv timeout_ms: u64 = 5_000
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ResizeArgs {
+    priv session: str
+    priv rows: u64
+    priv cols: u64
+}
+
+@derive(std.Json)
+priv struct Started {
+    priv session: str
+}
+
+@derive(std.Json)
+priv struct Found {
+    priv found: bool
+    priv screen: termpilot.engine.Screen
+}
+
+@derive(std.Json)
+priv struct Settled {
+    priv screen: termpilot.engine.Screen
+}
+
+@derive(std.Json)
+priv struct Stopped {
+    @std.Json(omit_empty: true)
+    priv exit_code: Option<u32> = .None
+    @std.Json(omit_empty: true)
+    priv signal: Option<u32> = .None
+}
+
+priv const INSTRUCTIONS: str = "Runs terminal programs in hidden terminals. session_start, then wait_for some text or wait_idle, read the screen, send_keys, and wait again before reading. To get a program's own exit code, wait until screen reports exited before session_stop. Stop sessions you no longer need."
+
+priv fn tool(name: str, description: str, properties: str, required: str) -> mcp.Tool fails { mcp.Error } {
+    let schema = "{\"type\":\"object\",\"properties\":{$properties},\"required\":[$required],\"additionalProperties\":false}"
+    mcp.Tool.new(name.clone(), description.clone(), mcp.Schema.parse(schema)?)
+}
+
+priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let session = r#""session":{"type":"string","description":"Id from session_start"}"#
+    let timeout = r#""timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"default":5000}"#
+    let size = r#""rows":{"type":"integer","minimum":1,"maximum":1000},"cols":{"type":"integer","minimum":1,"maximum":1000}"#
+    mcp.Catalog.new(tools: [
+        tool(
+            "session_start",
+            "Start a program in a new hidden terminal. At most 8 sessions at once. The command is run directly, not through a shell.",
+            r#""command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"rows":{"type":"integer","minimum":1,"maximum":1000,"default":24},"cols":{"type":"integer","minimum":1,"maximum":1000,"default":80},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Added to the inherited environment"}"#,
+            r#""command""#,
+        )?,
+        tool(
+            "screen",
+            "Read the visible screen: one line per row, trailing spaces trimmed, 0-based cursor. Still works after the program exits.",
+            session,
+            r#""session""#,
+        )?,
+        tool(
+            "send_keys",
+            "Send keys in order. Each item is literal text or one named key: Enter, Tab, Esc, Backspace, Up, Down, Left, Right, Home, End, PageUp, PageDown, Ctrl+<letter>, Alt+<letter>, F1-F12.",
+            "$session,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}",
+            r#""session","keys""#,
+        )?,
+        tool(
+            "wait_for",
+            "Wait until text is visible on the screen. found is false on timeout.",
+            "$session,\"text\":{\"type\":\"string\",\"minLength\":1},$timeout",
+            r#""session","text""#,
+        )?,
+        tool(
+            "wait_idle",
+            "Wait until the screen has not changed for quiet_ms, or until timeout_ms.",
+            "$session,\"quiet_ms\":{\"type\":\"integer\",\"minimum\":0,\"default\":300},$timeout",
+            r#""session""#,
+        )?,
+        tool("resize", "Change the terminal size.", "$session,$size", r#""session","rows","cols""#)?,
+        tool(
+            "session_stop",
+            "End a session and return the program's exit_code, or the signal that ended it.",
+            session,
+            r#""session""#,
+        )?,
+    ])?
+}

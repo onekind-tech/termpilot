@@ -1,0 +1,13 @@
+/// The MCP layer: the engine's sessions as tools on a stdio server.
+Package {
+    name: "termpilot.server"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "termpilot.engine", allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "mcp", source: .Blood }
+    ]
+    test_deps: [Dep { name: "counter", caps: [.Env], allow_ffi: true }]
+}

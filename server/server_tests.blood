@@ -1,0 +1,169 @@
+/// The MCP layer driven with JSON-RPC messages in memory.
+namespace termpilot.server
+
+/// Sends one message and returns the next reply, ticking until it comes.
+priv fn rpc(mut srv: Server, message: str) -> std.json.Value
+    needs { pty.PtySys, std.os.Libc, std.test.Asserts } fails { std.json.Bad }
+{
+    srv.feed(message)
+    next_reply(mut srv)?
+}
+
+priv fn next_reply(mut srv: Server) -> std.json.Value
+    needs { pty.PtySys, std.os.Libc, std.test.Asserts } fails { std.json.Bad }
+{
+    for _ in 0..2_000 {
+        srv.tick()
+        let out = srv.take_outbound()
+        if !out.is_empty() {
+            assert out.len() == 1
+            return std.json.Value.parse_bytes(out[0].bytes)?
+        }
+        let none: Vec<std.os.PollFd> = []
+        termpilot.engine.poll_any(mut none, 10)
+    }
+    assert false
+    .Null
+}
+
+priv fn call_message(id: u64, tool: str, arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}"
+}
+
+/// Calls a tool and returns its `structuredContent`, which must not be an error.
+priv fn ok(mut srv: Server, tool: str, arguments: str) -> std.json.Value
+    needs { pty.PtySys, std.os.Libc, std.test.Asserts } fails { std.json.Bad, NotFound }
+{
+    let result = rpc(mut srv, call_message(7, tool, arguments))?.get("result")?
+    std.test.assert_msg(!is_error(result), "$tool failed: ${error_text(result)}")
+    result.get("structuredContent") ?? .Null
+}
+
+/// Calls a tool that must fail and returns the message.
+priv fn refused(mut srv: Server, tool: str, arguments: str) -> str
+    needs { pty.PtySys, std.os.Libc, std.test.Asserts } fails { std.json.Bad, NotFound }
+{
+    let result = rpc(mut srv, call_message(8, tool, arguments))?.get("result")?
+    std.test.assert_msg(is_error(result), "$tool should have failed")
+    error_text(result)
+}
+
+priv fn is_error(result: std.json.Value) -> bool {
+    result.get_view("isError") is .Some(e) && e.as_bool() == .Some(true)
+}
+
+priv fn error_text(result: std.json.Value) -> str {
+    try { result.get("content")?.at(0)?.get("text")?.as_str() ?? "" } catch { NotFound { .. } => "no text" }
+}
+
+priv fn is_true(v: std.json.Value, field: str) -> bool {
+    v.get_view(field) is .Some(b) && b.as_bool() == .Some(true)
+}
+
+priv fn ready() -> Server needs { pty.PtySys, std.os.Libc, std.test.Asserts } fails { mcp.Error } {
+    let srv = Server.new()?
+    srv.feed(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)
+    assert srv.take_outbound().len() == 1
+    srv.feed(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    srv
+}
+
+test "the seven tools are listed" {
+    provide { std.os.Libc, pty.PtySys } {
+        let srv = ready()?
+        defer Server.shutdown(move srv)
+        let reply = rpc(mut srv, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
+        let tools = reply.get("result")?.get("tools")?
+        let names: Vec<str> = []
+        for i: u64 in 0..7 { names.push(tools.at(i)?.get("name")?.as_str() ?? "") }
+        assert names == ["session_start", "screen", "send_keys", "wait_for", "wait_idle", "resize", "session_stop"]
+        assert (try tools.at(7)) is .Err(_)
+    }
+}
+
+test "the counter flow over JSON-RPC" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let dir = std.r#test.TempDir.with_prefix("termpilot-mcp")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app = dir.join("counter")?
+        counter.build(app)?
+        let srv = ready()?
+        defer Server.shutdown(move srv)
+
+        let started = ok(mut srv, "session_start", "{\"command\":\"$app\",\"rows\":10,\"cols\":40}")?
+        assert started.get("session")?.as_str() == .Some("s1")
+        assert is_true(ok(mut srv, "wait_for", r#"{"session":"s1","text":"Count: 0"}"#)?, "found")
+        let _ = ok(mut srv, "send_keys", r#"{"session":"s1","keys":["Enter","Enter","Enter"]}"#)?
+        assert is_true(ok(mut srv, "wait_for", r#"{"session":"s1","text":"Count: 3"}"#)?, "found")
+        let screen = ok(mut srv, "screen", r#"{"session":"s1"}"#)?
+        assert (screen.get("text")?.as_str() ?? "").contains("Count: 3")
+        assert screen.get("rows")?.as_u64() == .Some(10) && screen.get("cols")?.as_u64() == .Some(40)
+
+        let _ = ok(mut srv, "send_keys", r#"{"session":"s1","keys":["q"]}"#)?
+        let gone = false
+        for _ in 0..40 {
+            let s = ok(mut srv, "wait_idle", r#"{"session":"s1","quiet_ms":200}"#)?.get("screen")?
+            if is_true(s, "exited") { gone = true; break }
+        }
+        assert gone
+        assert refused(mut srv, "send_keys", r#"{"session":"s1","keys":["x"]}"#)?.contains("exit code 0")
+        let stopped = ok(mut srv, "session_stop", r#"{"session":"s1"}"#)?
+        assert stopped.get("exit_code")?.as_u64() == .Some(0)
+        assert stopped.get_view("signal") is .None
+    }
+}
+
+test "a pending wait does not hold up other calls" {
+    provide { std.os.Libc, pty.PtySys } {
+        let srv = ready()?
+        defer Server.shutdown(move srv)
+        let _ = ok(mut srv, "session_start", r#"{"command":"cat"}"#)?
+        srv.feed(call_message(50, "wait_for", r#"{"session":"s1","text":"ping"}"#))
+        srv.tick()
+        assert srv.is_waiting() && srv.take_outbound().is_empty()
+        // Answered without a tick, while the wait is still open.
+        srv.feed(call_message(51, "send_keys", r#"{"session":"s1","keys":["ping"]}"#))
+        let sent = srv.take_outbound()
+        assert sent.len() == 1 && srv.is_waiting()
+        assert std.json.Value.parse_bytes(sent[0].bytes)?.get("id")?.as_u64() == .Some(51)
+        let woke = next_reply(mut srv)?
+        assert woke.get("id")?.as_u64() == .Some(50)
+        assert is_true(woke.get("result")?.get("structuredContent")?, "found")
+
+        // Stopping a session or cancelling the call settles its waits.
+        srv.feed(call_message(52, "wait_for", r#"{"session":"s1","text":"never"}"#))
+        srv.feed(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":52}}"#)
+        assert !srv.is_waiting()
+        srv.feed(call_message(53, "wait_for", r#"{"session":"s1","text":"never"}"#))
+        srv.feed(call_message(54, "session_stop", r#"{"session":"s1"}"#))
+        srv.tick()
+        // The stop is answered at once, then the orphaned wait as an error.
+        assert srv.take_outbound().len() == 2 && !srv.is_waiting()
+    }
+}
+
+test "timeouts, dead processes and bad calls are answered clearly" {
+    provide { std.os.Libc, pty.PtySys } {
+        let srv = ready()?
+        defer Server.shutdown(move srv)
+        for tool in ["screen", "session_stop", "wait_idle"] {
+            assert refused(mut srv, tool, r#"{"session":"s9"}"#)?.contains("unknown session 's9'")
+        }
+        assert refused(mut srv, "send_keys", r#"{"session":"s9","keys":[]}"#)?.contains("unknown session")
+        assert refused(mut srv, "wait_for", r#"{"session":"s9","text":"x"}"#)?.contains("unknown session")
+        assert refused(mut srv, "resize", r#"{"session":"s9","rows":5,"cols":5}"#)?.contains("unknown session")
+        assert refused(mut srv, "session_start", "{}")?.contains("bad arguments")
+        assert refused(mut srv, "session_start", r#"{"command":"no-such-program-xyz"}"#)?.contains("no-such-program-xyz")
+
+        let _ = ok(mut srv, "session_start", r#"{"command":"cat","env":{"A":"b"}}"#)?
+        let missed = ok(mut srv, "wait_for", r#"{"session":"s1","text":"never","timeout_ms":100}"#)?
+        assert missed.get("found")?.as_bool() == .Some(false)
+
+        let _ = ok(mut srv, "session_start", r#"{"command":"sh","args":["-c","echo $V; exit 3"],"env":{"V":"from-env"}}"#)?
+        let why = refused(mut srv, "wait_for", r#"{"session":"s2","text":"never"}"#)?
+        assert why.contains("exit code 3") && why.contains("from-env")
+        assert refused(mut srv, "resize", r#"{"session":"s2","rows":5,"cols":5}"#)?.contains("exit code 3")
+        assert ok(mut srv, "session_stop", r#"{"session":"s2"}"#)?.get("exit_code")?.as_u64() == .Some(3)
+        assert ok(mut srv, "session_stop", r#"{"session":"s1"}"#)?.get_view("signal") is .Some(_)
+    }
+}

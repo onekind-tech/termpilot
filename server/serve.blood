@@ -1,0 +1,62 @@
+/// The stdio loop: one thread, one `poll` over stdin, signals and every child's terminal.
+namespace termpilot.server
+
+priv const READ_CHUNK: u64 = 65_536
+
+/// Serves MCP on stdin and stdout until stdin closes, stdout breaks or a signal asks us to stop,
+/// then kills every child.
+pub fn serve()
+    needs { std.sys.Stdio, std.sys.Signals, pty.PtySys, std.os.Libc }
+    fails { mcp.Error, std.sys.IoError }
+{
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let srv = Server.new()?
+    defer Server.shutdown(move srv)
+    let framer = mcp.LineFramer.new(mcp.DEFAULT_MAX_MESSAGE_BYTES)?
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        srv.tick()
+        if !flush(mut srv)? { return }
+
+        let fds: Vec<std.os.PollFd> = [std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }]
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) { fds.push(std.os.PollFd.new(fd, std.os.POLLIN)) }
+        for i in 0..srv.pool.slots.len_linear() {
+            if srv.pool.slots[i].session.interest() is .Some(fd) { fds.push(fd) }
+        }
+        termpilot.engine.poll_any(mut fds, if srv.is_waiting() { termpilot.engine.WAIT_TICK_MS.to_i32() } else { -1 })
+
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+        if fds[0].revents == 0 { continue }
+        chunk.clear()
+        let n = std.sys.Stdio.read_in_max(mut chunk, READ_CHUNK)?
+        let pos: u64 = 0
+        while pos < n {
+            match framer.feed(chunk.view_range(pos, n), mut line) {
+                .Line(used) => { pos += used; srv.feed(line) }
+                .TooLong(used) => { pos += used; srv.mcp.reject_oversized() }
+                .NeedMore => break
+            }
+        }
+        if n == 0 {
+            if framer.finish_into(mut line) is .Line { srv.feed(line) }
+            let _ = flush(mut srv)?
+            return
+        }
+    }
+}
+
+/// Writes queued replies; `false` means the client is gone.
+priv fn flush(mut srv: Server) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for frame in move srv.take_outbound() {
+        frame.bytes.push_byte('\n')
+        std.sys.Stdio.write_out_no_sigpipe(frame.bytes) catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .BrokenPipe { return false }
+                fail std.sys.IoError { kind, path }
+            }
+        }
+    }
+    true
+}

@@ -1,0 +1,166 @@
+/// Turns tool calls into engine calls. `feed` and `tick` never block: a wait stays pending, and
+/// other calls are served, until `tick` finds it settled.
+namespace termpilot.server
+
+priv struct PendingWait {
+    priv call: mcp.CallId
+    priv session: str
+    priv wait: termpilot.engine.Wait
+    /// The text awaited, or `.None` for `wait_idle`.
+    priv text: Option<str>
+}
+
+/// The protocol state, the sessions and the unanswered waits. Consume it with `shutdown`.
+pub linear struct Server {
+    priv mcp: mcp.Session
+    priv pool: termpilot.engine.Pool
+    priv waits: Vec<PendingWait>
+}
+
+pub fn Server.new() -> Server fails { mcp.Error } {
+    let config = mcp.Session.Config {
+        instructions: .Some(INSTRUCTIONS.clone()),
+        ..mcp.Session.Config.new("termpilot", "0.1.0")
+    }
+    let session = mcp.Session.new(move config, catalog()?)?
+    Server { mcp: session, pool: termpilot.engine.Pool.new(), waits: [] }
+}
+
+/// Kills every child.
+pub fn Server.shutdown(move srv: Server) needs { pty.PtySys, std.os.Libc } {
+    let Server { pool, .. } = move srv
+    termpilot.engine.Pool.kill_all(move pool)
+}
+
+/// Handles one JSON-RPC message.
+pub fn Server.feed(mut srv: Server, message: [u8]) needs { pty.PtySys, std.os.Libc } {
+    match move srv.mcp.feed(message) {
+        .Some(.CallTool(call)) => {
+            let result = try { srv.run(call)? } catch {
+                termpilot.engine.Error { message } => Option.Some(mcp.Tool.Result.error(message))
+                mcp.Error { message, .. } => Option.Some(mcp.Tool.Result.error(message))
+            }
+            if move result is .Some(r) { let _ = srv.mcp.reply_tool(call.id, move r) }
+        }
+        .Some(.Cancelled { call: .Some(id), .. }) => srv.waits.retain { w => w.call != id },
+        _ => ()
+    }
+}
+
+/// Pumps every session and answers the waits that are settled.
+pub fn Server.tick(mut srv: Server) needs { pty.PtySys, std.os.Libc } {
+    srv.pool.pump()
+    let waits = std.mem.replace(mut srv.waits, [])
+    for w in move waits {
+        let result = try { srv.settle(w)? } catch {
+            termpilot.engine.Error { message } => Option.Some(mcp.Tool.Result.error(message))
+            mcp.Error { message, .. } => Option.Some(mcp.Tool.Result.error(message))
+        }
+        if move result is .Some(r) {
+            let _ = srv.mcp.reply_tool(w.call, move r)
+        } else {
+            srv.waits.push(move w)
+        }
+    }
+}
+
+/// Whether `tick` must run again soon even if no descriptor becomes ready.
+pub fn Server.is_waiting(srv: Server) -> bool { !srv.waits.is_empty() }
+
+/// Takes the queued replies, one JSON-RPC message each.
+pub fn Server.take_outbound(mut srv: Server) -> Vec<mcp.Outbound> { srv.mcp.take_outbound() }
+
+/// The result of `call`, or `.None` when the answer comes from a later `tick`.
+priv fn Server.run(mut srv: Server, call: mcp.Tool.Call) -> Option<mcp.Tool.Result>
+    needs { pty.PtySys, std.os.Libc }
+    fails { termpilot.engine.Error, mcp.Error }
+{
+    match call.name {
+        "session_start" => {
+            let a = arguments<StartArgs>(call)?
+            let id = srv.pool.start(termpilot.engine.Options {
+                command: a.command.clone(),
+                args: a.args.clone(),
+                cwd: a.cwd.clone(),
+                env: a.env.entries(),
+                rows: a.rows,
+                cols: a.cols,
+            })?
+            .Some(mcp.Tool.Result.structured(Started { session: id })?)
+        }
+        "screen" => {
+            let a = arguments<SessionArgs>(call)?
+            let i = srv.pool.index(a.session)?
+            srv.pool.slots[i].session.pump()
+            .Some(mcp.Tool.Result.structured(srv.pool.slots[i].session.screen())?)
+        }
+        "send_keys" => {
+            let a = arguments<KeysArgs>(call)?
+            let i = srv.pool.index(a.session)?
+            srv.pool.slots[i].session.send_keys(a.keys)?
+            .Some(mcp.Tool.Result.text("ok"))
+        }
+        "wait_for" => {
+            let a = arguments<WaitForArgs>(call)?
+            if a.text.is_empty() { fail termpilot.engine.Error { message: "text must not be empty" } }
+            srv.begin_wait(call.id, a.session, .Text(a.text.clone()), a.timeout_ms, .Some(a.text.clone()))?
+            .None
+        }
+        "wait_idle" => {
+            let a = arguments<WaitIdleArgs>(call)?
+            srv.begin_wait(call.id, a.session, .Idle(a.quiet_ms), a.timeout_ms, .None)?
+            .None
+        }
+        "resize" => {
+            let a = arguments<ResizeArgs>(call)?
+            let i = srv.pool.index(a.session)?
+            srv.pool.slots[i].session.resize(a.rows, a.cols)?
+            .Some(mcp.Tool.Result.text("ok"))
+        }
+        "session_stop" => {
+            let a = arguments<SessionArgs>(call)?
+            let status = srv.pool.stop(a.session)?
+            .Some(mcp.Tool.Result.structured(Stopped { exit_code: status.code(), signal: status.signal() })?)
+        }
+        _ => fail termpilot.engine.Error { message: "unknown tool '${call.name}'" }
+    }
+}
+
+priv fn arguments<T: std.Json>(call: mcp.Tool.Call) -> T fails { termpilot.engine.Error } {
+    call.decode<T>() catch {
+        bad => fail termpilot.engine.Error { message: "bad arguments: ${bad.format()}" }
+    }
+}
+
+priv fn Server.begin_wait(
+    mut srv: Server,
+    call: mcp.CallId,
+    session: str,
+    move goal: termpilot.engine.Goal,
+    timeout_ms: u64,
+    move text: Option<str>,
+) fails { termpilot.engine.Error } {
+    let _ = srv.pool.index(session)?
+    let wait = termpilot.engine.Wait.new(move goal, timeout_ms)?
+    srv.waits.push(PendingWait { call, session: session.clone(), wait, text })
+}
+
+priv fn Server.settle(mut srv: Server, w: PendingWait) -> Option<mcp.Tool.Result>
+    needs { pty.PtySys, std.os.Libc }
+    fails { termpilot.engine.Error, mcp.Error }
+{
+    let i = srv.pool.index(w.session)?
+    let state = w.wait.check(srv.pool.slots[i].session)
+    if state is .Pending { return .None }
+    let screen = srv.pool.slots[i].session.screen()
+    let .Some(text) = w.text else {
+        return .Some(mcp.Tool.Result.structured(Settled { screen })?)
+    }
+    if state is .Exited {
+        let why = try { srv.pool.slots[i].session.require_running()?; "the process has exited" } catch {
+            termpilot.engine.Error { message } => message
+        }
+        fail termpilot.engine.Error { message: "$why before '$text' appeared. Last screen:\n${screen.text.trim_end()}" }
+    }
+    .Some(mcp.Tool.Result.structured(Found { found: state is .Met, screen })?)
+}
