@@ -59,3 +59,29 @@ test "named keys, chords and literal text" {
 test "arrow keys follow application cursor mode" {
     assert keys(fed(5, 10, "\x1b[?1h"), ["Up"])? == "\x1bOA"
 }
+
+test "modifiers go with named keys" {
+    let t = vt.Terminal.new(5, 10)
+    assert keys(t, ["Delete", "Shift+Tab", "Ctrl+Left", "Ctrl+Shift+End"])? == "\x1b[3~\x1b[Z\x1b[1;5D\x1b[1;6F"
+    for bad in ["Shift+a", "Ctrl+Nope", "Ctrl+1"] { assert (try keys(t, [bad.clone()])) is .Err(_) }
+}
+
+priv fn mouse(t: vt.Terminal, m: Mouse) -> str fails { Error } { encode_mouse(t, m)?.into_str_lossy() }
+
+test "the mouse aims at text, counts wide characters and drags" {
+    let t = fed(3, 20, "one\r\n漢 ok two\r\none\x1b[?1002h\x1b[?1006h")
+    assert mouse(t, Mouse { at: .Some(.Text("ok")) })? == "\x1b[<0;4;2M\x1b[<0;4;2m"
+    assert mouse(t, Mouse { at: .Some(.At { row: 0, col: 0 }), to: .Some(.At { row: 1, col: 2 }) })? == "\x1b[<0;1;1M\x1b[<32;3;2M\x1b[<0;3;2m"
+    assert mouse(t, Mouse { action: .ScrollDown, count: 2 })? == "\x1b[<65;11;2M\x1b[<65;11;2M"
+    assert (try mouse(t, Mouse { at: .Some(.Text("one")) })) is .Err(e) && e.message.contains("2 times: row 0, col 0; row 2, col 0")
+    assert (try mouse(t, Mouse { count: 0 })) is .Err(_)
+    assert (try mouse(t, Mouse { action: .ScrollUp, to: .Some(.At { row: 0, col: 0 }) })) is .Err(_)
+    assert (try mouse(fed(3, 20, "one"), Mouse {})) is .Err(off) && off.message.contains("not turned on")
+    let old = fed(3, 300, "\x1b[?1000h")
+    assert (try mouse(old, Mouse { at: .Some(.At { row: 1, col: 250 }) })) is .Err(far) && far.message.contains("too far out")
+}
+
+test "styles name what stands out" {
+    let t = fed(2, 20, "ab \x1b[1;31m cd \x1b[0m\x1b[7;48;2;255;90;95mx\x1b[0m")
+    assert read_styles(t) == [Styled { row: 0, col: 4, text: "cd", style: "bold fg=1" }, Styled { row: 0, col: 7, text: "x", style: "reverse bg=#ff5a5f" }]
+}

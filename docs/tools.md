@@ -16,9 +16,16 @@ The [README](../README.md#tools) lists every tool with its arguments and result.
 - After a program exits, `screen` still works and has `exited: true`. Full-screen programs such as vim
   restore the screen from before they started, so their last message is usually gone by then.
 
+- `styles: true` adds every stretch of text that isn't in the default style, such as
+  `{"row": 4, "col": 2, "text": "Open", "style": "bold reverse fg=#ff5a5f bg=4"}`. Use it to see
+  which row is selected. A number is a palette color. Blank stretches are left out.
+
 ## Waiting
 
-Wait after `send_keys` before you read, because the program needs time to react.
+Wait after acting before you read, because the program needs time to react. `send_keys`, `paste` and
+`mouse` do it in the same call if you pass `wait_for` or `quiet_ms`, and this also catches messages
+that soon disappear. Text that was already visible counts only once the screen has changed, or at the
+timeout. Or use the separate tools:
 
 - **`wait_for`** is best when you know what should appear. `found` is `false` on a timeout. If the
   program exits without showing the text, you get an error with its exit status and last screen.
@@ -31,11 +38,24 @@ Other calls are served while a wait is pending.
 ## Keys
 
 - Items are sent in order. Named keys are case-sensitive, except the letter after `Ctrl+`.
+- `Ctrl+`, `Alt+` and `Shift+` go before a named key, and can be combined: `Ctrl+Shift+End`.
+  For a capital letter, send `A`: `Shift+a` is an error.
 - A newline in literal text is sent as Enter.
 - To type the word "Enter", split it: `["En", "ter"]`.
 - **Esc in vim:** vim waits about a second after Esc, in case it starts a longer key sequence. Keys
   you send right after it work, but the screen still shows `-- INSERT --` until then. To see normal
   mode, use `wait_idle` with `quiet_ms: 1200`.
+
+## Mouse and paste
+
+- `mouse` works only in programs that turn on mouse input. Others give an error.
+- Aim with `text` that is on the screen exactly once, or with `row` and `col`, counted from 0. If the
+  text is there more than once, the error lists where.
+- `to_row` and `to_col` drag from the aim to there. `count: 2` is a double click. For
+  `scroll_up` and `scroll_down`, `count` is the number of wheel steps, and `to_row` and `to_col` are an
+  error.
+- `paste` marks the text as pasted if the program asks for that, so an editor won't indent or run it
+  line by line. Control characters other than newline and tab become spaces.
 
 ## Stopping
 
@@ -65,6 +85,9 @@ Failures come back as tool errors (`isError: true`) with a message:
 | `the process has exited (exit code 0)` | it can't take keys, a resize or a wait for new text |
 | `all 8 sessions are in use; ...` | stop one first |
 | `could not start '...': ...` | the program or `cwd` does not exist, or can't be run |
-| `unknown key 'Ctrl+Enter': ...` | `Ctrl+` and `Alt+` take one letter |
+| `unknown key 'Ctrl+1': ...` | `Ctrl+` and `Alt+` take one letter or a named key |
+| `the program can't tell 'Ctrl+Enter' ...` | terminals send the same byte for both |
+| `the program has not turned on mouse input; ...` | use keys |
+| `'...' is on the screen 2 times: ...` | aim with `row` and `col` |
 | `the process is not reading its input; ...` | it has 1 MiB of unread keys |
 | `bad arguments: ...` | a field is missing, misspelled or of the wrong type |

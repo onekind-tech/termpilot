@@ -162,3 +162,18 @@ test "eight sessions start and a ninth is refused until one stops" {
         assert ninth == "s9"
     }
 }
+
+test "a restarted wait ignores what changed before it" {
+    provide { std.os.Libc, pty.PtySys } {
+        let s = start("cat", [])?
+        errdefer { let _ = Session.kill(move s) }
+        let w = Wait.new(.NewText("early"), 10_000)?
+        s.send_keys(["early"])?
+        assert s.wait(w) == .Met
+        w.restart()
+        assert w.check(s) == .Pending
+        s.send_keys(["x"])?
+        assert s.wait(w) == .Met
+        let _ = Session.kill(move s)
+    }
+}

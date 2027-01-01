@@ -1,13 +1,18 @@
 /// Key names to terminal input bytes, through vt's own encoders.
 namespace termpilot.engine
 
-/// Encodes each item as a named key (`Enter`, `Ctrl+c`, `Alt+x`, `F5`, ...) or as literal text, in
+/// Encodes each item as a named key (`Enter`, `Ctrl+c`, `Shift+Tab`, `F5`, ...) or as literal text, in
 /// the form `term`'s current modes ask for.
 pub fn encode_keys(term: vt.Terminal, keys: [str]) -> std.bytes.Bytes fails { Error } {
     let out = std.bytes.Bytes.new()
     for item in keys {
-        if named_key(item)? is .Some(ev) {
-            out.push_bytes(term.encode_key(ev, .Both))
+        if key_event(item)? is .Some(ev) {
+            let bytes = term.encode_key(ev, .Both)
+            // Most terminals send the same byte for Ctrl+Enter and Enter. Say so instead of guessing.
+            if (ev.mods.ctrl || ev.mods.alt || ev.mods.shift) && !(ev.key is .Char(_)) && std.bytes.eq(bytes, term.encode_key(vt.KeyEvent { key: ev.key }, .Both)) {
+                fail Error { message: "the program can't tell '$item' from the key without Ctrl, Alt or Shift" }
+            }
+            out.push_bytes(bytes)
         } else {
             for c in item.chars() {
                 let cp: u32 = c
@@ -18,12 +23,14 @@ pub fn encode_keys(term: vt.Terminal, keys: [str]) -> std.bytes.Bytes fails { Er
     out
 }
 
-priv fn named_key(item: str) -> Option<vt.KeyEvent> fails { Error } {
+priv fn named_key(item: str) -> Option<vt.Key> {
     let key: vt.Key = match item {
         "Enter" => .Enter,
         "Tab" => .Tab,
         "Esc" => .Escape,
         "Backspace" => .Backspace,
+        "Delete" => .Delete,
+        "Insert" => .Insert,
         "Up" => .Up,
         "Down" => .Down,
         "Left" => .Left,
@@ -44,25 +51,31 @@ priv fn named_key(item: str) -> Option<vt.KeyEvent> fails { Error } {
         "F10" => .F(10),
         "F11" => .F(11),
         "F12" => .F(12),
-        _ => return chord(item)?,
+        _ => return .None,
     }
-    .Some(vt.KeyEvent { key })
+    .Some(key)
 }
 
-/// `Ctrl+<letter>` or `Alt+<letter>`. Any other `Ctrl+word` is a mistake worth reporting, while
-/// text such as `"Ctrl+Z undoes"` has a space and stays literal.
-priv fn chord(item: str) -> Option<vt.KeyEvent> fails { Error } {
-    let ctrl = item.starts_with("Ctrl+")
-    if !ctrl && !item.starts_with("Alt+") { return .None }
-    let rest = if ctrl { item[5..] } else { item[4..] }
-    if rest.len() == 1 && is_letter(rest.byte(0).to_u32()) {
+/// A named key or a letter, with any of `Ctrl+`, `Alt+` and `Shift+` before it. Any other
+/// `Ctrl+word` is a mistake worth reporting, while text such as `"Ctrl+Z undoes"` has a space and
+/// stays literal.
+priv fn key_event(item: str) -> Option<vt.KeyEvent> fails { Error } {
+    let mods = vt.KeyMods {}
+    let rest = item[..]
+    loop {
+        if rest.starts_with("Ctrl+") { mods.ctrl = true; rest = rest[5..] }
+        else if rest.starts_with("Alt+") { mods.alt = true; rest = rest[4..] }
+        else if rest.starts_with("Shift+") { mods.shift = true; rest = rest[6..] }
+        else { break }
+    }
+    if named_key(rest) is .Some(key) { return .Some(vt.KeyEvent { key, mods }) }
+    if !(mods.ctrl || mods.alt || mods.shift) || rest.contains(" ") { return .None }
+    if rest.len() == 1 && is_letter(rest.byte(0).to_u32()) && !mods.shift {
         let cp = rest.byte(0).to_u32()
         // Ctrl+C and Ctrl+c are the same key; Alt+X is Alt+Shift+x.
-        if ctrl { return .Some(char_event(cp | 0x20, vt.KeyMods { ctrl: true })) }
-        return .Some(char_event(cp, vt.KeyMods { alt: true }))
+        return .Some(char_event(if mods.ctrl { cp | 0x20 } else { cp }, mods))
     }
-    if rest.contains(" ") { return .None }
-    fail Error { message: "unknown key '$item': Ctrl+ and Alt+ take one letter" }
+    fail Error { message: "unknown key '$item': Ctrl+ and Alt+ take one letter or a named key, Shift+ a named key" }
 }
 
 priv fn is_letter(cp: u32) -> bool { (cp | 0x20) >= 'a' && (cp | 0x20) <= 'z' }

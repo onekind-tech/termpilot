@@ -3,7 +3,7 @@
 namespace termpilot.server
 
 /// The release version, without the `v` of its tag.
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 priv struct PendingWait {
     priv call: mcp.CallId
@@ -92,16 +92,35 @@ priv fn Server.run(mut srv: Server, call: mcp.Tool.Call) -> Option<mcp.Tool.Resu
             .Some(mcp.Tool.Result.structured(Started { session: id })?)
         }
         "screen" => {
-            let a = arguments<SessionArgs>(call)?
+            let a = arguments<ScreenArgs>(call)?
             let i = srv.pool.index(a.session)?
             srv.pool.slots[i].session.pump()
+            if a.styles {
+                let (screen, styles) = (srv.pool.slots[i].session.screen(), srv.pool.slots[i].session.styles())
+                return .Some(mcp.Tool.Result.structured(Painted { screen, styles })?)
+            }
             .Some(mcp.Tool.Result.structured(srv.pool.slots[i].session.screen())?)
         }
         "send_keys" => {
             let a = arguments<KeysArgs>(call)?
             let i = srv.pool.index(a.session)?
+            let then = after(call.id, a.session, a.wait_for, a.quiet_ms, a.timeout_ms)?
             srv.pool.slots[i].session.send_keys(a.keys)?
-            .Some(mcp.Tool.Result.text("ok"))
+            srv.answer(move then)
+        }
+        "paste" => {
+            let a = arguments<PasteArgs>(call)?
+            let i = srv.pool.index(a.session)?
+            let then = after(call.id, a.session, a.wait_for, a.quiet_ms, a.timeout_ms)?
+            srv.pool.slots[i].session.paste(a.text)?
+            srv.answer(move then)
+        }
+        "mouse" => {
+            let a = arguments<MouseArgs>(call)?
+            let i = srv.pool.index(a.session)?
+            let then = after(call.id, a.session, a.wait_for, a.quiet_ms, a.timeout_ms)?
+            srv.pool.slots[i].session.mouse(aim(a)?)?
+            srv.answer(move then)
         }
         "wait_for" => {
             let a = arguments<WaitForArgs>(call)?
@@ -133,6 +152,56 @@ priv fn arguments<T: std.Json>(call: mcp.Tool.Call) -> T fails { termpilot.engin
     call.decode<T>() catch {
         bad => fail termpilot.engine.Error { message: "bad arguments: ${bad.format()}" }
     }
+}
+
+/// The wait an action asked for, or `.None`. Made before acting, so a bad one sends nothing.
+priv fn after(call: mcp.CallId, session: str, text: Option<str>, quiet_ms: Option<u64>, timeout_ms: u64) -> Option<PendingWait>
+    fails { termpilot.engine.Error }
+{
+    let goal: termpilot.engine.Goal = if quiet_ms is .Some(ms) {
+        if text is .Some(_) { fail termpilot.engine.Error { message: "use wait_for or quiet_ms, not both" } }
+        .Idle(ms)
+    } else if text is .Some(t) {
+        if t.is_empty() { fail termpilot.engine.Error { message: "wait_for must not be empty" } }
+        .NewText(t.clone())
+    } else { return .None }
+    let wait = termpilot.engine.Wait.new(move goal, timeout_ms)?
+    .Some(PendingWait { call, session: session.clone(), wait, text: text.clone() })
+}
+
+/// Answers "ok" now, or leaves the answer to `then`. Its clock starts here, after the action: output
+/// the action found waiting is not an answer to it, and its own is only read by a later `pump`.
+priv fn Server.answer(mut srv: Server, move then: Option<PendingWait>) -> Option<mcp.Tool.Result> {
+    if move then is .Some(w) { w.wait.restart(); srv.waits.push(move w); return .None }
+    .Some(mcp.Tool.Result.text("ok"))
+}
+
+priv fn aim(a: MouseArgs) -> termpilot.engine.Mouse fails { termpilot.engine.Error } {
+    let at = spot(a.row, a.col, "row and col")?
+    if !a.text.is_empty() {
+        if at is .Some(_) { fail termpilot.engine.Error { message: "use text or row and col, not both" } }
+        at = .Some(.Text(a.text.clone()))
+    }
+    let to = spot(a.to_row, a.to_col, "to_row and to_col")?
+    let action: termpilot.engine.Action = match a.action {
+        "click" => .Click,
+        "scroll_up" => .ScrollUp,
+        "scroll_down" => .ScrollDown,
+        _ => fail termpilot.engine.Error { message: "unknown action '${a.action}': use click, scroll_up or scroll_down" }
+    }
+    let button: vt.MouseButton = match a.button {
+        "left" => .Left,
+        "middle" => .Middle,
+        "right" => .Right,
+        _ => fail termpilot.engine.Error { message: "unknown button '${a.button}': use left, middle or right" }
+    }
+    termpilot.engine.Mouse { action, at, to, button, count: a.count }
+}
+
+priv fn spot(row: Option<u64>, col: Option<u64>, names: str) -> Option<termpilot.engine.Spot> fails { termpilot.engine.Error } {
+    if row is .Some(r) && col is .Some(c) { return .Some(.At { row: r, col: c }) }
+    if row is .Some(_) || col is .Some(_) { fail termpilot.engine.Error { message: "$names go together" } }
+    .None
 }
 
 priv fn Server.begin_wait(

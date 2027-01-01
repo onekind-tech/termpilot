@@ -1,0 +1,58 @@
+/// How the screen looks: text that stands out by color or weight.
+namespace termpilot.engine
+
+/// Text drawn in one style.
+@derive(Eq, Show, std.Json)
+pub struct Styled {
+    pub row: u64
+    pub col: u64
+    pub text: str
+    /// Such as `"bold reverse fg=#ff5a5f bg=4"`. A number is a palette color.
+    pub style: str
+}
+
+/// Every stretch of text that isn't in the default style. Blank stretches are left out.
+pub fn read_styles(term: vt.Terminal) -> Vec<Styled> {
+    let out: Vec<Styled> = []
+    for row in 0..term.rows() {
+        let col: u64 = 0
+        while col < term.cols() {
+            let start = col
+            let style = term.style_at(row, start)
+            let text = ""
+            while col < term.cols() && term.style_at(row, col) == style {
+                text.push(cell_text(term, row, col))
+                col += 1
+            }
+            if style.is_default() || text.trim().is_empty() { continue }
+            let lead = text.len() - text.trim_start().len()
+            out.push(Styled { row, col: start + lead, text: text.trim().clone(), style: describe_style(style) })
+        }
+    }
+    out
+}
+
+/// The styles on `s`'s screen as of the last `pump`.
+pub fn Session.styles(s: Session) -> Vec<Styled> { read_styles(s.term) }
+
+fn describe_style(style: vt.Style) -> str {
+    let words = ""
+    for (bit, name) in [(vt.ATTR_BOLD, "bold"), (vt.ATTR_DIM, "dim"), (vt.ATTR_ITALIC, "italic"), (vt.ATTR_BLINK, "blink"), (vt.ATTR_REVERSE, "reverse"), (vt.ATTR_HIDDEN, "hidden"), (vt.ATTR_STRIKE, "strike"), (vt.ATTR_OVERLINE, "overline")] {
+        if style.has_attr(bit) { words.push(" $name") }
+    }
+    if !(style.underline() is .None) { words.push(" underline") }
+    for (name, color) in [("fg", style.fg()), ("bg", style.bg())] {
+        match color {
+            .Default => {}
+            .Indexed(i) => words.push(" $name=$i")
+            .Rgb { r, g, b } => words.push(" $name=#${hex(r)}${hex(g)}${hex(b)}")
+        }
+    }
+    words.trim().clone()
+}
+
+fn hex(n: u8) -> str {
+    let digits = "0123456789abcdef"
+    let (hi, lo) = ((n >> 4).to_u64(), (n & 15).to_u64())
+    "${digits[hi..hi + 1]}${digits[lo..lo + 1]}"
+}

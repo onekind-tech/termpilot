@@ -1,7 +1,7 @@
 /// Headless terminal sessions: one pty child plus one vt emulator each. Knows nothing of MCP or the CLI.
 Package {
     name: "termpilot.engine"
-    version: "0.2.0"
+    version: "0.3.0"
     src: "."
     ffi: Ffi {}
     deps: [

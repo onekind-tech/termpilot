@@ -68,16 +68,16 @@ priv fn ready() -> Server needs { pty.PtySys, std.os.Libc, std.test.Asserts } fa
     srv
 }
 
-test "the seven tools are listed" {
+test "the nine tools are listed" {
     provide { std.os.Libc, pty.PtySys } {
         let srv = ready()?
         defer Server.shutdown(move srv)
         let reply = rpc(mut srv, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
         let tools = reply.get("result")?.get("tools")?
         let names: Vec<str> = []
-        for i: u64 in 0..7 { names.push(tools.at(i)?.get("name")?.as_str() ?? "") }
-        assert names == ["session_start", "screen", "send_keys", "wait_for", "wait_idle", "resize", "session_stop"]
-        assert (try tools.at(7)) is .Err(_)
+        for i: u64 in 0..9 { names.push(tools.at(i)?.get("name")?.as_str() ?? "") }
+        assert names == ["session_start", "screen", "send_keys", "paste", "mouse", "wait_for", "wait_idle", "resize", "session_stop"]
+        assert (try tools.at(9)) is .Err(_)
     }
 }
 
@@ -110,6 +110,45 @@ test "the counter flow over JSON-RPC" {
         let stopped = ok(mut srv, "session_stop", r#"{"session":"s1"}"#)?
         assert stopped.get("exit_code")?.as_u64() == .Some(0)
         assert stopped.get_view("signal") is .None
+    }
+}
+
+test "one call acts, waits and answers with the screen" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let dir = std.r#test.TempDir.with_prefix("termpilot-mouse")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app = dir.join("counter")?
+        counter.build(app)?
+        let srv = ready()?
+        defer Server.shutdown(move srv)
+        let _ = ok(mut srv, "session_start", "{\"command\":\"$app\",\"rows\":10,\"cols\":40}")?
+        let _ = ok(mut srv, "wait_for", r#"{"session":"s1","text":"Count: 0"}"#)?
+        assert is_true(ok(mut srv, "mouse", r#"{"session":"s1","text":"Add one","wait_for":"Count: 1"}"#)?, "found")
+        assert is_true(ok(mut srv, "send_keys", r#"{"session":"s1","keys":["Enter"],"wait_for":"Count: 2"}"#)?, "found")
+        // "Count" is there already, so the answer waits for the screen to change.
+        let fresh = ok(mut srv, "send_keys", r#"{"session":"s1","keys":["Enter"],"wait_for":"Count"}"#)?
+        assert (fresh.get("screen")?.get("text")?.as_str() ?? "").contains("Count: 3")
+        // Nothing changes here, but the text is there.
+        assert is_true(ok(mut srv, "send_keys", r#"{"session":"s1","keys":["z"],"wait_for":"Count","timeout_ms":300}"#)?, "found")
+        let quiet = ok(mut srv, "send_keys", r#"{"session":"s1","keys":["Enter"],"quiet_ms":300}"#)?
+        assert (quiet.get("screen")?.get("text")?.as_str() ?? "").contains("Count: 4")
+        let styles = ok(mut srv, "screen", r#"{"session":"s1","styles":true}"#)?.get("styles")?
+        assert styles.at(0)?.get("text")?.as_str() == .Some("Count: 4")
+        assert (styles.at(0)?.get("style")?.as_str() ?? "").contains("bold")
+        // A bad wait, aim or button does nothing.
+        for (bad, why) in [
+            (r#""wait_for":"x","quiet_ms":1"#, "not both"), (r#""text":"nowhere""#, "not on one row"),
+            (r#""row":1"#, "go together"), (r#""row":10,"col":0"#, "off the 10 by 40"),
+            (r#""button":"fire""#, "unknown button"), (r#""timeout_ms":600001,"quiet_ms":1"#, "at most"),
+            (r#""wait_for":"""#, "must not be empty"), (r#""action":"scroll_down","to_row":1,"to_col":1"#, "for a drag"),
+        ] {
+            assert refused(mut srv, "mouse", "{\"session\":\"s1\",$bad}")?.contains(why)
+        }
+        let after = ok(mut srv, "screen", r#"{"session":"s1"}"#)?
+        assert (after.get("text")?.as_str() ?? "").contains("Count: 4")
+        let _ = ok(mut srv, "session_start", r#"{"command":"cat"}"#)?
+        assert is_true(ok(mut srv, "paste", r#"{"session":"s2","text":"pasted","wait_for":"pasted"}"#)?, "found")
+        assert refused(mut srv, "mouse", r#"{"session":"s2"}"#)?.contains("not turned on mouse")
     }
 }
 
